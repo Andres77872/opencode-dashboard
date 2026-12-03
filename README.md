@@ -51,7 +51,9 @@ Antigravity reads `conversation_summaries.db` and `conversations/*.db` under its
 
 Child agents fold into their parent session with labeled messages. Originating trajectory/step identities suppress copied usage from replayed history. Recorded generations are counted once; persisted history does not expose every retry or failed outbound attempt, so request coverage is labeled incomplete. Uncached input, cache reads/writes, response output, and thinking output are kept separate.
 
-Gemini 4 Argon, Gemini 4 Neon, and Gemini 3.8 Flash use dated, standard API-equivalent USD rates from the bundled [official pricing](https://ai.google.dev/gemini-api/docs/pricing) snapshot. These are estimates, not subscription spend or AI-credit usage; tool fees and cache storage are excluded. Unknown internal names such as `gemini-3.8-flash-tiered` remain unpriced unless explicitly mapped with a pricing alias. Gemini CLI ingestion and live Antigravity quota collection are not included.
+The bundled snapshot uses dated Gemini API token rates to estimate Antigravity costs in USD for Gemini 4 Argon, Carbon, Hydrogen, and Neon, plus Gemini 3.8 Flash. Argon and Carbon use introductory rates through November 30, 2026, and standard rates from December 1. Google will route Argon API requests to Carbon starting December 15, 2026, at the same standard rates. The estimates exclude subscription charges, AI-credit usage, tool fees, and cache storage. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing), [Argon deprecation schedule](https://ai.google.dev/gemini-api/docs/deprecations#gemini-4-models).
+
+Gemini 4 Live and Live Translate appear in the catalog for reference. Their prices require modality-specific token counts, which Antigravity history omits. Unknown internal names such as `gemini-3.8-flash-tiered` remain unpriced unless explicitly mapped with a pricing alias. Gemini CLI ingestion and live Antigravity quota collection are not included. [Google's Gemini 4 model list](https://ai.google.dev/gemini-api/docs/models#all-gemini-4-models).
 
 ### OpenCode 1.x and 2.x databases
 
@@ -291,7 +293,7 @@ Computed and estimated costs come from pinned, dated catalogs compiled into the 
 | Codex | `openai-codex-api-pricing-2026-11-17` | 2026-11-17 | 22 |
 | Kimi Code | `kimi-api-pricing-2026-07-16` | 2026-07-16 | 5 |
 | Qwen Code | `qwen-modelstudio-pricing-2026-08-02` | 2026-08-02 | 6 |
-| Antigravity | `gemini-standard-api-pricing-2026-11-18` | 2026-11-18 | 3 |
+| Antigravity | `gemini-standard-api-pricing-2026-12-03` | 2026-12-03 | 7 |
 
 OpenCode has no snapshot: it records real spend, which is read as reported. A model outside its source's snapshot stays `missing` rather than being priced by a guess — see [pricing aliases](#pricing-aliases) to map one by hand.
 

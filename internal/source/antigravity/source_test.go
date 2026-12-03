@@ -153,54 +153,94 @@ func TestProtoBoundsAndIndependentTokenCounters(t *testing.T) {
 func TestDatedPricingAndUnknownModel(t *testing.T) {
 	p := readPricing()
 	for _, test := range []struct {
-		model, at string
-		input     float64
-	}{{"gemini-4-argon", "2026-11-30", 2}, {"gemini-4-argon", "2026-12-01", 4}, {"gemini-3.8-flash", "2026-12-31", .75}, {"gemini-3.8-flash", "2027-01-01", 1.5}} {
-		at, _ := time.Parse("2006-01-02", test.at)
-		r, ok := p.resolve("google", test.model, at)
-		if !ok || r.Rate.InputPerMillion != test.input {
-			t.Fatalf("wrong dated price: %+v", r)
-		}
+		model, at             string
+		input, cached, output float64
+	}{
+		{"gemini-4-argon", "2026-11-30", 2, .10, 10},
+		{"gemini-4-argon", "2026-12-01", 4, .20, 20},
+		{"gemini-4-argon", "2026-12-15", 4, .20, 20},
+		{"gemini-4-carbon", "2026-11-30", 2, .10, 10},
+		{"gemini-4-carbon", "2026-12-01", 4, .20, 20},
+		{"gemini-4-hydrogen", "2026-12-03", 1.5, .075, 7.5},
+		{"gemini-4-neon", "2026-12-03", 3, .15, 15},
+		{"gemini-3.8-flash", "2026-12-31", .75, .075, 3.75},
+		{"gemini-3.8-flash", "2027-01-01", 1.5, .15, 7.5},
+	} {
+		t.Run(test.model+"/"+test.at, func(t *testing.T) {
+			at, err := time.Parse(time.DateOnly, test.at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := source.PricingRateSummary{InputPerMillion: test.input, CachedInputPerMillion: test.cached, OutputPerMillion: test.output}
+			match, ok := p.resolve("google", test.model, at)
+			if !ok || match.Kind != source.PricingResolutionExact || match.Rate == nil || *match.Rate != want {
+				t.Fatalf("rate = %+v (%s), want %+v", match.Rate, match.Kind, want)
+			}
+		})
 	}
 	if _, ok := p.resolve("google", "gemini-3.8-flash-tiered", time.Now()); ok {
 		t.Fatal("internal model received guessed price")
 	}
+	for _, modelID := range []string{"gemini-4-live", "gemini-4-live-translate"} {
+		match, ok := p.resolve("google", modelID, time.Now())
+		if ok || match.Kind != source.PricingResolutionUnpriced || match.Note == "" {
+			t.Errorf("%s resolution = %+v, want unpriced with an explanation", modelID, match)
+		}
+	}
 }
 
-func TestNeonPricingFromAntigravityHistory(t *testing.T) {
-	home, summary := fixture(t)
-	addConversation(t, home, summary, "neon", "", false)
-	stamp := wireBytes(1, wireInt(1, uint64(time.Date(2026, 11, 18, 20, 0, 0, 0, time.UTC).Unix())))
-	tokens := wire(wireInt(2, 10_000), wireInt(3, 1000), wireInt(5, 20_000), wireInt(9, 250), wireInt(10, 750))
-	mutateConversation(t, home, "neon", func(db *sql.DB) {
-		response := wireBytes(1, wireBytes(19, []byte("gemini-4-neon")))
-		if _, err := db.Exec(`UPDATE gen_metadata SET data=? WHERE idx=0`, response); err != nil {
-			t.Fatal(err)
-		}
-		origin := wireBytes(20, wire(wireBytes(1, []byte("neon")), wireInt(2, 1)))
-		recorded := wire(stamp, origin, wireBytes(9, tokens))
-		if _, err := db.Exec(`UPDATE steps SET metadata=? WHERE idx=1`, recorded); err != nil {
-			t.Fatal(err)
-		}
-		fallback := wire(stamp, wireBytes(9, wire(wireInt(1, 1535), tokens)))
-		if _, err := db.Exec(`INSERT INTO steps VALUES(3,15,3,0,?)`, fallback); err != nil {
-			t.Fatal(err)
-		}
-	})
+func TestGemini4PricingFromAntigravityHistory(t *testing.T) {
+	for _, test := range []struct {
+		modelID  string
+		fallback uint64
+		cost     float64
+	}{
+		{"gemini-4-carbon", 1427, 0.064},
+		{"gemini-4-hydrogen", 0, 0.024},
+		{"gemini-4-neon", 1535, 0.048},
+	} {
+		t.Run(test.modelID, func(t *testing.T) {
+			home, summary := fixture(t)
+			const id = "gemini-session"
+			addConversation(t, home, summary, id, "", false)
+			stamp := wireBytes(1, wireInt(1, uint64(time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC).Unix())))
+			tokens := wire(wireInt(2, 10_000), wireInt(3, 1000), wireInt(5, 20_000), wireInt(9, 250), wireInt(10, 750))
+			messages := int64(1)
+			mutateConversation(t, home, id, func(db *sql.DB) {
+				response := wireBytes(1, wireBytes(19, []byte(test.modelID)))
+				if _, err := db.Exec(`UPDATE gen_metadata SET data=? WHERE idx=0`, response); err != nil {
+					t.Fatal(err)
+				}
+				origin := wireBytes(20, wire(wireBytes(1, []byte(id)), wireInt(2, 1)))
+				recorded := wire(stamp, origin, wireBytes(9, tokens))
+				if _, err := db.Exec(`UPDATE steps SET metadata=? WHERE idx=1`, recorded); err != nil {
+					t.Fatal(err)
+				}
+				if test.fallback != 0 {
+					fallback := wire(stamp, wireBytes(9, wire(wireInt(1, test.fallback), tokens)))
+					if _, err := db.Exec(`INSERT INTO steps VALUES(3,15,3,0,?)`, fallback); err != nil {
+						t.Fatal(err)
+					}
+					messages++
+				}
+			})
 
-	models, err := New(Options{Home: home}).Models(t.Context(), stats.PeriodQuery{Period: "all"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(models.Models) != 1 {
-		t.Fatalf("expected both requests to resolve to Neon, got %+v", models.Models)
-	}
-	model := models.Models[0]
-	if model.ModelID != "gemini-4-neon" || model.ProviderID != "google" || model.Messages != 2 {
-		t.Fatalf("unexpected Neon usage: %+v", model)
-	}
-	if math.Abs(model.Cost-0.096) > 1e-12 || model.CostStatus != stats.CostEstimatedAPIEquivalent {
-		t.Fatalf("Neon cost = %g (%s), want 0.096 (%s)", model.Cost, model.CostStatus, stats.CostEstimatedAPIEquivalent)
+			models, err := New(Options{Home: home}).Models(t.Context(), stats.PeriodQuery{Period: "all"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(models.Models) != 1 {
+				t.Fatalf("expected all requests to resolve to %s, got %+v", test.modelID, models.Models)
+			}
+			model := models.Models[0]
+			if model.ModelID != test.modelID || model.ProviderID != "google" || model.Messages != messages {
+				t.Fatalf("unexpected model usage: %+v", model)
+			}
+			wantCost := test.cost * float64(messages)
+			if math.Abs(model.Cost-wantCost) > 1e-12 || model.CostStatus != stats.CostEstimatedAPIEquivalent {
+				t.Fatalf("cost = %g (%s), want %g (%s)", model.Cost, model.CostStatus, wantCost, stats.CostEstimatedAPIEquivalent)
+			}
+		})
 	}
 }
 
@@ -423,7 +463,13 @@ func TestPricingAliasesAndReasoningChargedOnce(t *testing.T) {
 	if math.Abs(v.Cost-want) > 1e-12 || v.CostStatus != stats.CostEstimatedAPIEquivalent {
 		t.Fatalf("cost=%g want=%g", v.Cost, want)
 	}
-	if s.ResolvePricing(context.Background(), "google", "gemini-4-argon").Kind != source.PricingResolutionUserAlias {
-		t.Fatal("alias was ignored")
+	if match := s.ResolvePricing(t.Context(), "google", "gemini-4-argon"); match.Kind != source.PricingResolutionUserAlias || !match.OverridesNative {
+		t.Fatalf("expected alias to override native pricing, got %+v", match)
+	}
+	if _, err := aliases.Upsert(t.Context(), pricingalias.Alias{SourceID: source.SourceAntigravity, ProviderID: "google", ModelID: "gemini-4-live", TargetModelID: "gemini-4-carbon"}); err != nil {
+		t.Fatal(err)
+	}
+	if match := s.ResolvePricing(t.Context(), "google", "gemini-4-live"); match.Kind != source.PricingResolutionUserAlias || match.OverridesNative {
+		t.Fatalf("expected alias to supply the only available rate, got %+v", match)
 	}
 }

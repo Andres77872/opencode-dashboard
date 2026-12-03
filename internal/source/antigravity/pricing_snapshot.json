@@ -1,15 +1,69 @@
 {
-  "id": "gemini-standard-api-pricing-2026-11-18",
+  "id": "gemini-standard-api-pricing-2026-12-03",
   "source": "https://ai.google.dev/gemini-api/docs/pricing",
   "currency": "USD",
   "models": {
-    "gemini-4-argon": {"display_name":"Gemini 4 Argon","input_per_million":2,"cached_input_per_million":0.10,"output_per_million":10,"changes":[{"effective":"2026-12-01","input_per_million":4,"cached_input_per_million":0.20,"output_per_million":20}]},
+    "gemini-4-argon": {
+      "display_name": "Gemini 4 Argon",
+      "input_per_million": 2,
+      "cached_input_per_million": 0.10,
+      "output_per_million": 10,
+      "changes": [
+        {
+          "effective": "2026-12-01",
+          "input_per_million": 4,
+          "cached_input_per_million": 0.20,
+          "output_per_million": 20
+        }
+      ]
+    },
+    "gemini-4-carbon": {
+      "display_name": "Gemini 4 Carbon",
+      "input_per_million": 2,
+      "cached_input_per_million": 0.10,
+      "output_per_million": 10,
+      "changes": [
+        {
+          "effective": "2026-12-01",
+          "input_per_million": 4,
+          "cached_input_per_million": 0.20,
+          "output_per_million": 20
+        }
+      ]
+    },
+    "gemini-4-hydrogen": {
+      "display_name": "Gemini 4 Hydrogen",
+      "input_per_million": 1.50,
+      "cached_input_per_million": 0.075,
+      "output_per_million": 7.50
+    },
     "gemini-4-neon": {
       "display_name": "Gemini 4 Neon",
       "input_per_million": 3,
       "cached_input_per_million": 0.15,
       "output_per_million": 15
     },
-    "gemini-3.8-flash": {"display_name":"Gemini 3.8 Flash","input_per_million":0.75,"cached_input_per_million":0.075,"output_per_million":3.75,"changes":[{"effective":"2027-01-01","input_per_million":1.50,"cached_input_per_million":0.15,"output_per_million":7.50}]}
+    "gemini-4-live": {
+      "display_name": "Gemini 4 Live",
+      "note": "Live API pricing requires token counts by modality."
+    },
+    "gemini-4-live-translate": {
+      "display_name": "Gemini 4 Live Translate",
+      "note": "Live API translation pricing requires input and output audio token counts."
+    },
+    "gemini-3.8-flash": {
+      "display_name": "Gemini 3.8 Flash",
+      "input_per_million": 0.75,
+      "cached_input_per_million": 0.075,
+      "output_per_million": 3.75,
+      "changes": [
+        {
+          "effective": "2027-01-01",
+          "input_per_million": 1.50,
+          "cached_input_per_million": 0.15,
+          "output_per_million": 7.50
+        }
+      ]
+    }
   }
 }

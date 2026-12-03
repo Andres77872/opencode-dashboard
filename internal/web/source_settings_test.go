@@ -90,19 +90,35 @@ func TestDisabledUnavailableReferenceCatalogRemainsTargetable(t *testing.T) {
 	cx := codex.New(codex.Options{CodexHome: filepath.Join("..", "source", "codex", "testdata", "valid_home")})
 	reg.Register(cx)
 	h := NewHandlers(ServerOptions{Registry: reg, PricingAliases: settings})
-	catalogs := h.pricingAliasCatalogs(ctx)
-	found := false
-	for _, c := range catalogs {
+	models := map[string]PricingAliasCatalogModel{}
+	for _, c := range h.pricingAliasCatalogs(ctx) {
 		if c.SourceID == source.SourceAntigravity {
-			found = len(c.Models) == 3
+			for _, model := range c.Models {
+				models[model.ModelID] = model
+			}
+			break
 		}
 	}
-	if !found {
-		t.Fatal("disabled reference catalog hidden")
-	}
 	target, apiErr := h.pricingAliasTargetCatalog(ctx, source.SourceAntigravity)
-	if apiErr != nil || !catalogHasTarget(target, "gemini-4-argon") || !catalogHasTarget(target, "gemini-4-neon") {
-		t.Fatalf("target=%+v error=%v", target, apiErr)
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	for id, targetable := range map[string]bool{
+		"gemini-3.8-flash":        true,
+		"gemini-4-argon":          true,
+		"gemini-4-carbon":         true,
+		"gemini-4-hydrogen":       true,
+		"gemini-4-neon":           true,
+		"gemini-4-live":           false,
+		"gemini-4-live-translate": false,
+	} {
+		model, ok := models[id]
+		if !ok || model.Targetable != targetable || catalogHasTarget(target, id) != targetable {
+			t.Errorf("%s: present=%t targetable=%t, want present and targetable=%t", id, ok, model.Targetable, targetable)
+		}
+		if ok && !targetable && model.Rate.Note == "" {
+			t.Errorf("%s: catalog entry is missing an explanation", id)
+		}
 	}
 	if _, err := reg.Resolve("antigravity"); err == nil {
 		t.Fatal("catalog access enabled analytics")

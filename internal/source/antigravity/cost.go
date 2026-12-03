@@ -24,6 +24,7 @@ type datedRate struct {
 }
 type modelRate struct {
 	Name    string      `json:"display_name"`
+	Note    string      `json:"note"`
 	Input   float64     `json:"input_per_million"`
 	Cached  float64     `json:"cached_input_per_million"`
 	Output  float64     `json:"output_per_million"`
@@ -47,7 +48,7 @@ func (s *Source) loadPricing(ctx context.Context) pricingSnapshot {
 }
 
 func (r modelRate) at(at time.Time) source.PricingRateSummary {
-	result := source.PricingRateSummary{InputPerMillion: r.Input, CachedInputPerMillion: r.Cached, OutputPerMillion: r.Output}
+	result := source.PricingRateSummary{InputPerMillion: r.Input, CachedInputPerMillion: r.Cached, OutputPerMillion: r.Output, Note: r.Note}
 	for _, change := range r.Changes {
 		start, _ := time.Parse("2006-01-02", change.Effective)
 		if !at.Before(start) {
@@ -62,11 +63,11 @@ func (r modelRate) at(at time.Time) source.PricingRateSummary {
 func (p pricingSnapshot) resolve(provider, model string, at time.Time) (source.PricingResolution, bool) {
 	result := source.PricingResolution{SourceID: source.SourceAntigravity, TargetSourceID: source.SourceAntigravity, ProviderID: provider, ModelID: model, Kind: source.PricingResolutionUnpriced}
 	target := source.PricingAliasTarget{SourceID: source.SourceAntigravity, ModelID: model}
+	aliased := false
 	if p.aliases != nil {
 		if alias, ok := p.aliases.ResolvePricingAlias(provider, model); ok {
 			target = alias
-			result.Kind = source.PricingResolutionUserAlias
-			_, result.OverridesNative = p.Models[model]
+			aliased = true
 		}
 	}
 	if target.SourceID == "" {
@@ -89,11 +90,14 @@ func (p pricingSnapshot) resolve(provider, model string, at time.Time) (source.P
 		}
 		rate = catalog.Rate
 	}
+	result.Note = rate.Note
 	if !source.UsablePricingRate(rate) {
 		return result, false
 	}
-	if result.Kind == source.PricingResolutionUnpriced {
-		result.Kind = source.PricingResolutionExact
+	result.Kind = source.PricingResolutionExact
+	if aliased {
+		result.Kind = source.PricingResolutionUserAlias
+		result.OverridesNative = source.UsablePricingRate(p.Models[model].at(at))
 	}
 	result.TargetSourceID = target.SourceID
 	result.TargetModelID = target.ModelID
@@ -125,8 +129,9 @@ func (p pricingSnapshot) price(msg *messageRecord) {
 func (s *Source) BasePricingCatalog(ctx context.Context) source.PricingCatalog {
 	p := s.basePricing
 	catalog := source.PricingCatalog{SourceID: source.SourceAntigravity, SnapshotID: p.ID, Currency: p.Currency, Models: []source.PricingCatalogModel{}, Note: apiEquivalentNote}
+	now := time.Now().UTC()
 	for model, rate := range p.Models {
-		catalog.Models = append(catalog.Models, source.PricingCatalogModel{ModelID: model, DisplayName: rate.Name, Rate: rate.at(time.Now().UTC())})
+		catalog.Models = append(catalog.Models, source.PricingCatalogModel{ModelID: model, DisplayName: rate.Name, Rate: rate.at(now)})
 	}
 	sort.Slice(catalog.Models, func(i, j int) bool { return catalog.Models[i].ModelID < catalog.Models[j].ModelID })
 	return catalog
