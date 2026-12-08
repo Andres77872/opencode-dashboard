@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -446,7 +447,7 @@ func (h *Handlers) AssistantChatStream(w http.ResponseWriter, r *http.Request) {
 		// useful or reliable terminal frame left to write.
 		if !errors.Is(r.Context().Err(), context.Canceled) {
 			_, message := assistantServiceError(err)
-			_ = stream.write(assistantStreamErrorFrame{Type: "error", Message: message})
+			_ = stream.write(assistantStreamErrorFrame{Type: "error", Message: message, Reason: assistantFailureReason(err)})
 		}
 		return
 	}
@@ -587,6 +588,9 @@ type assistantStreamCompleteFrame struct {
 type assistantStreamErrorFrame struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	// Reason is the same failure class the server logs ("authentication",
+	// "rate_limited", …), so the client can offer the matching fix.
+	Reason string `json:"reason,omitempty"`
 }
 
 func newAssistantNDJSONStream(w http.ResponseWriter) *assistantNDJSONStream {
@@ -730,7 +734,9 @@ func assistantServiceError(err error) (int, string) {
 		return http.StatusUnprocessableEntity, "the selected model context window is too small for this assistant"
 	case errors.Is(err, analyticsagent.ErrRateLimited):
 		return http.StatusTooManyRequests, "provider usage is temporarily limited; try again later"
-	case errors.Is(err, analyticsagent.ErrAuthentication), errors.Is(err, analyticsagent.ErrModelUnavailable), errors.Is(err, analyticsagent.ErrUnavailable):
+	case errors.Is(err, analyticsagent.ErrAuthentication):
+		return http.StatusServiceUnavailable, assistantAuthenticationMessage(err)
+	case errors.Is(err, analyticsagent.ErrModelUnavailable), errors.Is(err, analyticsagent.ErrUnavailable):
 		return http.StatusServiceUnavailable, "the selected assistant provider/model is unavailable"
 	case errors.Is(err, analyticsagent.ErrBusy):
 		return http.StatusTooManyRequests, "assistant is busy; try again shortly"
@@ -743,6 +749,32 @@ func assistantServiceError(err error) (int, string) {
 	default:
 		return http.StatusInternalServerError, "assistant request failed"
 	}
+}
+
+// assistantAuthenticationMessage says the saved key is the problem and where it
+// is fixed: retrying alone never helps. The provider's own error text is not
+// repeated, because some providers echo part of the key in it.
+func assistantAuthenticationMessage(err error) string {
+	status := 0
+	var authentication *analyticsagent.AuthenticationError
+	if errors.As(err, &authentication) {
+		status = authentication.StatusCode
+	}
+	switch status {
+	case 0:
+		return "the provider has no usable API key; add or replace it in the provider settings, then retry"
+	case http.StatusForbidden:
+		return "the provider refused this API key (HTTP 403); check what the key may access, or replace it in the provider settings"
+	default:
+		return fmt.Sprintf("the provider rejected the saved API key (HTTP %d); replace it in the provider settings, then retry", status)
+	}
+}
+
+// assistantFailureReason is the failure class a client may act on. It is one
+// of a fixed set of labels and never carries provider text.
+func assistantFailureReason(err error) string {
+	errorClass, _, _, _ := assistantFailureMetadata(err)
+	return errorClass
 }
 
 func (h *Handlers) logAssistantFailure(endpointMode string, committed bool, err error) {
@@ -829,7 +861,8 @@ func safeAssistantProviderOperation(operation string) string {
 
 func writeAssistantServiceError(w http.ResponseWriter, err error) {
 	status, message := assistantServiceError(err)
-	writeAssistantError(w, status, message)
+	w.Header().Set("Cache-Control", "no-store")
+	APIError{Error: http.StatusText(status), Message: message, Code: status, Reason: assistantFailureReason(err)}.Write(w)
 }
 
 func rejectNonlocalAssistantOrigin(w http.ResponseWriter, r *http.Request) bool {

@@ -13,6 +13,10 @@ type APIError struct {
 	Error   string `json:"error"`
 	Message string `json:"message"`
 	Code    int    `json:"code"`
+	// Reason is a stable, machine-readable failure class (for example
+	// "authentication") that lets a client offer the right fix. Only the
+	// assistant endpoints set it.
+	Reason string `json:"reason,omitempty"`
 }
 
 func BadRequest(message string) APIError {

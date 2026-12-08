@@ -250,6 +250,8 @@ export interface AssistantStreamCompleteEvent {
 export interface AssistantStreamErrorEvent {
   type: 'error'
   message: string
+  /** Failure class the server logs, such as "authentication" or "rate_limited". */
+  reason?: string
 }
 
 export type AssistantStreamEvent =

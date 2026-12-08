@@ -80,6 +80,7 @@ type assistantStreamTestFrame struct {
 	OK        *bool           `json:"ok"`
 	Model     string          `json:"model"`
 	Message   json.RawMessage `json:"message"`
+	Reason    string          `json:"reason"`
 	ToolsUsed []string        `json:"tools_used"`
 }
 
@@ -722,6 +723,53 @@ func TestAssistantChatStreamMapsUsageExhaustionAfterCommit(t *testing.T) {
 	}
 	if publicMessage != "provider usage is temporarily limited; try again later" || strings.Contains(recorder.Body.String(), secret) {
 		t.Fatalf("unsafe streamed usage error message=%q body=%s", publicMessage, recorder.Body.String())
+	}
+}
+
+func TestAssistantChatStreamNamesARejectedKeyAfterCommit(t *testing.T) {
+	const secret = "PRIVATE_PROVIDER_AUTH_TEXT_sk-or-v1-0000"
+	fake := &fakeAssistantService{
+		streamEvents: []analyticsagent.StreamEvent{{Type: analyticsagent.StreamEventContentDelta, Delta: "Partial report"}},
+		streamErr: errors.Join(
+			analyticsagent.ErrProviderFailure,
+			&analyticsagent.AuthenticationError{Operation: "stream chat completion", StatusCode: http.StatusUnauthorized, Message: secret},
+		),
+	}
+	server := assistantTestServer(fake, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, newAssistantRequest(http.MethodPost, "/api/v1/assistant/chat/stream", validAssistantBody("Report.")))
+
+	frames := decodeAssistantStreamFrames(t, strings.NewReader(recorder.Body.String()))
+	if len(frames) != 3 || frames[2].Type != "error" {
+		t.Fatalf("frames=%#v body=%s", frames, recorder.Body.String())
+	}
+	var publicMessage string
+	if err := json.Unmarshal(frames[2].Message, &publicMessage); err != nil {
+		t.Fatalf("decode error message: %v", err)
+	}
+	want := "the provider rejected the saved API key (HTTP 401); replace it in the provider settings, then retry"
+	if publicMessage != want || frames[2].Reason != "authentication" || strings.Contains(recorder.Body.String(), secret) {
+		t.Fatalf("message=%q reason=%q body=%s", publicMessage, frames[2].Reason, recorder.Body.String())
+	}
+}
+
+func TestAssistantChatStreamReportsReasonBeforeCommit(t *testing.T) {
+	fake := &fakeAssistantService{
+		streamErr: &analyticsagent.AuthenticationError{Operation: "stream chat completion", StatusCode: http.StatusForbidden},
+	}
+	server := assistantTestServer(fake, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, newAssistantRequest(http.MethodPost, "/api/v1/assistant/chat/stream", validAssistantBody("Report.")))
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var payload APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if payload.Reason != "authentication" || !strings.Contains(payload.Message, "HTTP 403") {
+		t.Fatalf("payload=%#v", payload)
 	}
 }
 

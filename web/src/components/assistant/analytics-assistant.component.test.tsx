@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AnalyticsAssistant } from './analytics-assistant'
 import { DashboardContext, type DashboardContextValue } from '../layout/dashboard-context'
@@ -109,6 +109,12 @@ const DASHBOARD = {
   selectedSourceInfo: { id: 'opencode', label: 'OpenCode' },
 } as unknown as DashboardContextValue
 
+/** Shows where the router is, so a test can see a navigation happen. */
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location">{`${location.pathname}${location.hash}`}</output>
+}
+
 function renderAssistant(path = '/daily') {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -117,6 +123,7 @@ function renderAssistant(path = '/daily') {
           <span id={ASSISTANT_LAUNCHER_SLOT_ID} data-testid="launcher-slot" />
         </header>
         <AnalyticsAssistant />
+        <LocationProbe />
       </DashboardContext.Provider>
     </MemoryRouter>,
   )
@@ -297,6 +304,52 @@ describe('AnalyticsAssistant', () => {
     const chats = requests.filter((request) => request.path.endsWith('/assistant/chat/stream'))
     expect(chats).toHaveLength(2)
     expect(JSON.parse(chats[1].body).messages).toEqual([{ role: 'user', content: 'Which tools fail?' }])
+  })
+
+  it('names a rejected API key and leads to where it is replaced', async () => {
+    stubApi({
+      chat: () => {
+        const stream = controllableStream()
+        stream.send({ type: 'start', model: 'local-model' })
+        stream.send({
+          type: 'error',
+          message: 'the provider rejected the saved API key (HTTP 401); replace it in the provider settings, then retry',
+          reason: 'authentication',
+        })
+        stream.end()
+        return stream.response
+      },
+    })
+    storePreferences({ open: true, ...ACCEPTED })
+    renderAssistant()
+
+    const panel = within(await screen.findByRole('dialog'))
+    const input = await panel.findByRole('textbox', { name: 'Ask about usage analytics' })
+    fireEvent.change(input, { target: { value: 'Which tools fail?' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const alert = within(await panel.findByRole('alert'))
+    expect(alert.getByText(/rejected the saved API key \(HTTP 401\)/)).toBeTruthy()
+    // Asking again cannot fix a key; the fix comes first, the retry stays for after.
+    const buttons = alert.getAllByRole('button').map((button) => button.textContent)
+    expect(buttons).toEqual(['Update API key', 'Retry'])
+
+    fireEvent.click(alert.getByRole('button', { name: 'Update API key' }))
+    expect(screen.getByTestId('location').textContent).toBe('/config#assistant-providers')
+  })
+
+  it('offers no settings shortcut for a failure that retrying can fix', async () => {
+    stubApi({ chat: () => json({ message: 'assistant is busy; try again shortly', reason: 'busy' }, 429) })
+    storePreferences({ open: true, ...ACCEPTED })
+    renderAssistant()
+
+    const panel = within(await screen.findByRole('dialog'))
+    const input = await panel.findByRole('textbox', { name: 'Ask about usage analytics' })
+    fireEvent.change(input, { target: { value: 'Which tools fail?' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const alert = within(await panel.findByRole('alert'))
+    expect(alert.getAllByRole('button').map((button) => button.textContent)).toEqual(['Retry'])
   })
 
   it('lists saved conversations and opens one from the list', async () => {

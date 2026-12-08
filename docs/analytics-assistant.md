@@ -502,7 +502,12 @@ The web server exposes:
   arguments, the safe result envelope, the agent that ran it, and the delegation
   it belongs to. The terminal `complete` event carries the signed message, the
   turn's usage and timing, the canonical tool and specialist records, and the
-  session the turn was appended to.
+  session the turn was appended to. The terminal `error` event, like a JSON error
+  returned before the stream starts, carries a safe `message` and a `reason`:
+  the failure class the server logs (`authentication`, `rate_limited`,
+  `model_unavailable`, …). The panel uses it to offer the fix: when the
+  provider rejects the saved API key, the failed turn says so and links to the
+  provider settings instead of only offering a retry.
 - `GET /api/v1/assistant/sessions`, `GET /api/v1/assistant/sessions/{id}`, and
   `DELETE /api/v1/assistant/sessions/{id}` — list, restore, and delete saved
   conversations. Deleting a session removes its turns, messages, tool calls, and

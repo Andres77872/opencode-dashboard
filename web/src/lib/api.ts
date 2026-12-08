@@ -64,11 +64,14 @@ export function withBypassCache<T>(fn: () => T): T {
 
 export class ApiClientError extends Error {
   readonly status: number
+  /** Failure class some endpoints report, such as "authentication". */
+  readonly reason?: string
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, reason?: string) {
     super(message)
     this.name = 'ApiClientError'
     this.status = status
+    if (reason !== undefined) this.reason = reason
   }
 }
 
@@ -80,12 +83,14 @@ function resolveUrl(path: string) {
   return `${DEFAULT_API_BASE_URL}${path}`
 }
 
-async function parseError(response: Response) {
+async function clientError(response: Response) {
   try {
     const payload = (await response.json()) as ApiErrorResponse
-    return payload.message || payload.error || `Request failed with ${response.status}`
+    const message = payload.message || payload.error || `Request failed with ${response.status}`
+    const reason = typeof payload.reason === 'string' && payload.reason !== '' ? payload.reason : undefined
+    return new ApiClientError(message, response.status, reason)
   } catch {
-    return `Request failed with ${response.status}`
+    return new ApiClientError(`Request failed with ${response.status}`, response.status)
   }
 }
 
@@ -107,7 +112,7 @@ async function request<T>(path: string, init?: RequestInit) {
   const response = await fetch(resolveUrl(path), fetchInit)
 
   if (!response.ok) {
-    throw new ApiClientError(await parseError(response), response.status)
+    throw await clientError(response)
   }
 
   return (await response.json()) as T
@@ -389,7 +394,7 @@ export async function deleteAssistantProvider(id: string, signal?: AbortSignal) 
   const response = await fetch(resolveUrl(`/api/v1/assistant/providers/${encodeURIComponent(id)}`), {
     method: 'DELETE', cache: 'no-store', signal,
   })
-  if (!response.ok) throw new ApiClientError(await parseError(response), response.status)
+  if (!response.ok) throw await clientError(response)
 }
 
 export function refreshAssistantProviderModels(id: string, signal?: AbortSignal) {
@@ -426,7 +431,7 @@ export async function deleteAssistantSession(id: string, signal?: AbortSignal) {
     signal,
   })
   if (!response.ok) {
-    throw new ApiClientError(await parseError(response), response.status)
+    throw await clientError(response)
   }
 }
 
@@ -459,7 +464,7 @@ export async function streamAssistantChat(
   })
 
   if (!response.ok) {
-    throw new ApiClientError(await parseError(response), response.status)
+    throw await clientError(response)
   }
   if (!response.body) {
     throw new AssistantStreamProtocolError('Assistant stream response has no body')

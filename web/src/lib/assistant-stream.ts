@@ -24,9 +24,13 @@ export class AssistantStreamProtocolError extends Error {
 }
 
 export class AssistantStreamRemoteError extends Error {
-  constructor(message: string) {
+  /** Failure class the server reported, such as "authentication". */
+  readonly reason?: string
+
+  constructor(message: string, reason?: string) {
     super(message)
     this.name = 'AssistantStreamRemoteError'
+    if (reason !== undefined) this.reason = reason
   }
 }
 
@@ -350,10 +354,18 @@ export function parseAssistantStreamEvent(line: string, lineNumber = 1): Assista
     }
 
     case 'error':
-      if (!hasExactKeys(value, ['type', 'message']) || !isNonEmptyString(value.message)) {
+      if (
+        !(hasExactKeys(value, ['type', 'message']) || hasExactKeys(value, ['type', 'message', 'reason']))
+        || !isNonEmptyString(value.message)
+        || !isOptionalString(value.reason)
+      ) {
         throw invalidEvent(lineNumber, 'error requires a non-empty message')
       }
-      return { type: 'error', message: value.message }
+      return {
+        type: 'error',
+        message: value.message,
+        ...(isNonEmptyString(value.reason) ? { reason: value.reason } : {}),
+      }
 
     default:
       throw invalidEvent(lineNumber, `unsupported event type ${JSON.stringify(value.type)}`)
@@ -412,7 +424,7 @@ export async function readAssistantStream(
     const event = parseAssistantStreamEvent(line, lineNumber)
     if (event.type === 'error') {
       onEvent(event)
-      throw new AssistantStreamRemoteError(event.message)
+      throw new AssistantStreamRemoteError(event.message, event.reason)
     }
     if (!started) {
       if (event.type !== 'start') {

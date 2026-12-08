@@ -2218,6 +2218,20 @@ select.vael-input {
   border-color: var(--border-accent);
 }
 
+.analytics-assistant-turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* The fix the failure calls for (a new API key, another model) leads; asking
+   again only helps once that is done. */
+.analytics-assistant-retry.primary {
+  background: var(--accent-soft);
+  border-color: var(--border-accent);
+}
+
 .analytics-assistant-thinking {
   display: flex;
   align-items: center;

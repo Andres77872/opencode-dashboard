@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiClientError, getAssistantSession, streamAssistantChat } from '../../lib/api'
+import { AssistantStreamRemoteError } from '../../lib/assistant-stream'
 import { boundAssistantHistory, dropAbandonedTurns } from '../../lib/assistant-history'
 import {
   activitiesFromRecords,
@@ -28,6 +29,8 @@ export interface DisplayMessage extends AssistantMessage {
   stopped?: 'stopped' | 'failed'
   /** Why a failed turn ended. Shown with the turn it belongs to. */
   error?: string
+  /** The server's failure class for a failed turn, such as "authentication". */
+  errorReason?: string
   activities?: Activity[]
   usage?: AssistantUsage
   rounds?: number
@@ -286,6 +289,9 @@ export function useAssistantConversation(options: ConversationOptions) {
       if (controller.signal.aborted || requestID !== requestIDRef.current) return
       pendingRef.current = null
       const reason = caught instanceof Error ? caught.message : 'The analytics request failed.'
+      const errorReason = caught instanceof ApiClientError || caught instanceof AssistantStreamRemoteError
+        ? caught.reason
+        : undefined
       // The turn stays in the transcript with its reason and a retry. Removing
       // it would lose the question; reporting it elsewhere would separate the
       // error from what it is about.
@@ -294,6 +300,7 @@ export function useAssistantConversation(options: ConversationOptions) {
         streaming: false,
         stopped: 'failed' as const,
         error: reason,
+        ...(errorReason ? { errorReason } : {}),
         activities: settleActivities(message.activities ?? []),
       }))
       if (caught instanceof ApiClientError && caught.status === 409) {

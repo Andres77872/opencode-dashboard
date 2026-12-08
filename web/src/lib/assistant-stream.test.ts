@@ -354,6 +354,22 @@ test('delivers a streamed error event and then rejects with its safe message', a
   assert.deepEqual(received.at(-1), { type: 'error', message: 'MiniMax could not complete the report' })
 })
 
+test('keeps the failure reason of a streamed error so the panel can offer the fix', async () => {
+  const wire = wireEvents([
+    { type: 'start', model: 'openai/gpt-6.2-sol' },
+    { type: 'error', message: 'the provider rejected the saved API key (HTTP 401)', reason: 'authentication' },
+  ])
+
+  await assert.rejects(
+    readAssistantStream(textStream(wire), () => undefined),
+    (error: unknown) => error instanceof AssistantStreamRemoteError && error.reason === 'authentication',
+  )
+  assert.throws(
+    () => parseAssistantStreamEvent(JSON.stringify({ type: 'error', message: 'failed', reason: 7 }), 3),
+    (error: unknown) => error instanceof AssistantStreamProtocolError,
+  )
+})
+
 test('streamAssistantChat posts NDJSON request and returns complete after callbacks', async () => {
   const payload: AssistantChatRequest = {
     messages: [{ role: 'user', content: 'What changed?' }],

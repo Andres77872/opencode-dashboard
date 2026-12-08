@@ -535,6 +535,7 @@ export function AnalyticsAssistant() {
             loading={conversation.loadingSession}
             providerName={providerName}
             onRetry={conversation.retry}
+            onOpenSettings={() => navigate('/config#assistant-providers')}
             empty={(
               <AssistantWelcome
                 status={status}

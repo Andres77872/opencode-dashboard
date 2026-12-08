@@ -673,6 +673,8 @@ export interface ApiErrorResponse {
   error: string
   message: string
   code: number
+  /** Failure class the assistant endpoints add, such as "authentication". */
+  reason?: string
 }
 
 export type QuotaProviderID = 'codex' | 'claude_code' | 'kimi_code' | 'minimax'

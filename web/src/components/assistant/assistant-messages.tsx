@@ -28,9 +28,30 @@ function MessageFooter({ message, providerName }: { message: DisplayMessage; pro
   return <div className="analytics-assistant-message-footer">{parts.join(' · ')}</div>
 }
 
+/**
+ * Failures that asking again cannot fix: the provider settings can. A rejected
+ * key is the common one, and the one most worth naming on the button.
+ */
+const SETTINGS_FIXES: Record<string, { label: string; icon: 'key' | 'settings' }> = {
+  authentication: { label: 'Update API key', icon: 'key' },
+  model_unavailable: { label: 'Choose another model', icon: 'settings' },
+  context_too_small: { label: 'Choose another model', icon: 'settings' },
+  unavailable: { label: 'Provider settings', icon: 'settings' },
+}
+
 /** How a turn that never completed ended, and the way to ask again. */
-function TurnOutcome({ message, onRetry }: { message: DisplayMessage; onRetry?: () => void }) {
+function TurnOutcome({
+  message,
+  onRetry,
+  onOpenSettings,
+}: {
+  message: DisplayMessage
+  onRetry?: () => void
+  onOpenSettings?: () => void
+}) {
   const failed = message.stopped === 'failed'
+  const fix = failed && message.errorReason ? SETTINGS_FIXES[message.errorReason] : undefined
+  const showFix = fix !== undefined && onOpenSettings !== undefined
   return (
     <div className={`analytics-assistant-turn-outcome${failed ? ' failed' : ''}`} role={failed ? 'alert' : undefined}>
       <Icon name={failed ? 'alert-triangle' : 'square'} size={14} />
@@ -38,13 +59,23 @@ function TurnOutcome({ message, onRetry }: { message: DisplayMessage; onRetry?: 
         <strong>{failed ? 'This answer did not complete' : 'Stopped before the answer finished'}</strong>
         {failed && message.error && <p>{asSentence(message.error)}</p>}
         {!failed && message.content.trim() !== '' && <p>The text above is partial and is not sent back to the model.</p>}
+        {(showFix || onRetry) && (
+          <div className="analytics-assistant-turn-actions">
+            {showFix && (
+              <button type="button" className="analytics-assistant-retry primary" onClick={onOpenSettings}>
+                <Icon name={fix.icon} size={12} />
+                {fix.label}
+              </button>
+            )}
+            {onRetry && (
+              <button type="button" className="analytics-assistant-retry" onClick={onRetry}>
+                <Icon name="refresh" size={12} />
+                Retry
+              </button>
+            )}
+          </div>
+        )}
       </div>
-      {onRetry && (
-        <button type="button" className="analytics-assistant-retry" onClick={onRetry}>
-          <Icon name="refresh" size={12} />
-          Retry
-        </button>
-      )}
     </div>
   )
 }
@@ -53,10 +84,12 @@ function MessageRow({
   message,
   providerName,
   onRetry,
+  onOpenSettings,
 }: {
   message: DisplayMessage
   providerName: (id: string) => string
   onRetry?: () => void
+  onOpenSettings?: () => void
 }) {
   const assistant = message.role === 'assistant'
   const hasContent = message.content.length > 0
@@ -89,7 +122,7 @@ function MessageRow({
           <i /><i /><i />
         </div>
       )}
-      {message.stopped && <TurnOutcome message={message} onRetry={onRetry} />}
+      {message.stopped && <TurnOutcome message={message} onRetry={onRetry} onOpenSettings={onOpenSettings} />}
       {copyable && (
         <div className="analytics-assistant-message-trailer">
           {assistant && !message.stopped && <MessageFooter message={message} providerName={providerName} />}
@@ -121,6 +154,7 @@ export function AssistantMessages({
   loading,
   providerName,
   onRetry,
+  onOpenSettings,
   empty,
 }: {
   messages: DisplayMessage[]
@@ -129,6 +163,8 @@ export function AssistantMessages({
   loading: boolean
   providerName: (id: string) => string
   onRetry: (messageID: number) => void
+  /** Opens the provider settings, where a rejected key or model is fixed. */
+  onOpenSettings?: () => void
   /** Shown instead of the transcript while the conversation has no messages. */
   empty: ReactNode
 }) {
@@ -179,6 +215,7 @@ export function AssistantMessages({
           providerName={providerName}
           // Only the newest turn can be asked again; see the conversation hook.
           onRetry={message.stopped && index === lastIndex && !sending ? () => onRetry(message.id) : undefined}
+          onOpenSettings={index === lastIndex ? onOpenSettings : undefined}
         />
       ))}
       {!atBottom && messages.length > 0 && (
