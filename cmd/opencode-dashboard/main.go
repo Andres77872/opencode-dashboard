@@ -165,18 +165,8 @@ func cmdWeb(args []string) error {
 	host := fs.String("host", web.DefaultHost, "address to bind (0.0.0.0 for LAN access)")
 	port := fs.Int("port", web.DefaultPort, "port to bind")
 	allowedHostsFlag := fs.String("allowed-hosts", "", "comma-separated hostnames the dashboard may be reached by (IP addresses and localhost are always allowed)")
-	dbPath := fs.String("db", "", "explicit OpenCode SQLite database path")
-	cacheDBPath := fs.String("cache-db", "", "explicit dashboard cache SQLite database path")
-	rebuildCache := fs.Bool("rebuild-cache", false, "remove the dashboard usage cache before serving")
-	noCache := fs.Bool("no-cache", false, "run without the dashboard usage cache")
 	noOpen := fs.Bool("no-open", false, "do not open a browser")
-	channel := fs.String("channel", "", "channel-specific OpenCode database to use")
-	sourceFlag := fs.String("source", string(source.SourceOpenCode), "initial data source: opencode, claude_code, codex, kimi_code, qwen_code, or antigravity")
-	claudeHome := fs.String("claude-home", "", "explicit Claude Code config directory")
-	codexHome := fs.String("codex-home", "", "explicit Codex config directory")
-	kimiHome := fs.String("kimi-home", "", "explicit Kimi Code home directory")
-	qwenHome := fs.String("qwen-home", "", "explicit Qwen Code home directory")
-	antigravityHome := fs.String("antigravity-home", "", "Antigravity data directory (default ~/.gemini/antigravity)")
+	flags := registerDashboardFlags(fs, "remove the dashboard usage cache before serving")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: opencode-dashboard web [--host <addr>] [--port <n>] [--allowed-hosts <names>] [--db <path>] [--cache-db <path>] [--rebuild-cache] [--no-cache] [--channel <name>] [--source <id>] [--claude-home <dir>] [--codex-home <dir>] [--kimi-home <dir>] [--qwen-home <dir>] [--antigravity-home <dir>] [--no-open]\n\n")
 		fmt.Fprintf(fs.Output(), "Starts the web dashboard and API (default: http://%s:%d).\nUse --host 0.0.0.0 to allow access from your local network.\n\n", web.DefaultHost, web.DefaultPort)
@@ -201,100 +191,19 @@ func cmdWeb(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateCacheFlags(*noCache, *rebuildCache); err != nil {
-		return err
-	}
-	selectedSource, err := parseSourceSelection(*sourceFlag)
-	if err != nil {
-		return err
-	}
-	claudeSelection := config.ResolveClaudeHome(*claudeHome)
-	codexSelection := config.ResolveCodexHome(*codexHome)
-	kimiSelection := config.ResolveKimiHome(*kimiHome)
-	qwenSelection := config.ResolveQwenHome(*qwenHome)
-	antigravitySelection := config.ResolveAntigravityHome(*antigravityHome)
-
-	selection, err := resolveDBSelection(*dbPath, *channel)
-	if err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	pricingAliases, err := openPricingAliasStore(ctx)
+	rt, err := openDashboardRuntime(ctx, fs, flags, logger)
 	if err != nil {
 		return err
 	}
-	defer pricingAliases.Close()
-	settings, _, err := pricingAliases.SourceSettings(ctx)
-	if err != nil {
-		return err
-	}
-	explicitSource := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "source" {
-			explicitSource = true
-		}
-	})
-	if enabled, exists := settings[selectedSource]; exists && !enabled && explicitSource {
-		return source.DisabledSourceError{ID: selectedSource}
-	}
-	var st *store.Store
-	if enabled, exists := settings[source.SourceOpenCode]; !exists || enabled {
-		var openErr error
-		st, openErr = openValidatedStore(ctx, selection.Path)
-		if openErr != nil && explicitSource && selectedSource == source.SourceOpenCode {
-			return openErr
-		}
-	}
-	cacheSelection := config.ResolveCacheDB(*cacheDBPath)
-	cacheRuntime, err := openCacheRuntime(ctx, cacheSelection, *rebuildCache, *noCache)
-	if err != nil {
-		if st != nil {
-			_ = st.Close()
-		}
-		return err
-	}
-	cacheRuntime.SetLogger(logger)
-	catalogIndex := source.NewCatalogIndex()
-	registry, err := buildWebRegistry(
-		cacheRuntime, st, selection, selectedSource,
-		claudeSelection, *claudeHome, codexSelection, *codexHome,
-		extraRegistrySelection{
-			kimi:           &homeRegistrySelection{selection: kimiSelection, explicitHome: *kimiHome},
-			qwen:           &homeRegistrySelection{selection: qwenSelection, explicitHome: *qwenHome},
-			antigravity:    &homeRegistrySelection{selection: antigravitySelection, explicitHome: *antigravityHome},
-			preferences:    pricingAliases,
-			pricingAliases: pricingAliases,
-			pricingRates:   catalogIndex,
-		},
-	)
-	if err != nil {
-		if st != nil {
-			_ = st.Close()
-		}
-		return err
-	}
-	defer cacheRuntime.Close()
-	defer registry.Close()
-	if !explicitSource {
-		for _, info := range registry.List(ctx) {
-			if info.Enabled && info.Available {
-				registry.SetStartupID(info.ID)
-				selectedSource = info.ID
-				break
-			}
-		}
-	}
+	defer rt.Close()
+	registry, cacheRuntime, pricingAliases := rt.registry, rt.cache, rt.settings
+	selectedSource := rt.startupSource
+	selection, cacheSelection := rt.db, rt.cacheSelection
+	claudeSelection, codexSelection, kimiSelection, qwenSelection := rt.claude, rt.codex, rt.kimi, rt.qwen
 
-	quotaService := quota.NewService(quota.Options{
-		CodexHome:          codexSelection.Path,
-		ClaudeSnapshotPath: config.DefaultClaudeRateLimitsPath(),
-		OpenCodeDBPath:     selection.Path,
-		KimiHome:           kimiSelection.Path,
-		MiniMaxAuthPath:    config.DefaultOpenCodeAuthPath(),
-		SourceEnabled:      registry.Enabled,
-	})
 	chatLog := openAssistantChatStore(ctx, logger)
 	if chatLog != nil {
 		defer chatLog.Close()
@@ -317,12 +226,12 @@ func cmdWeb(args []string) error {
 		Registry:           registry,
 		Logger:             logger,
 		Cache:              cacheRuntime,
-		Quotas:             quotaService,
+		Quotas:             rt.quotas,
 		Assistant:          assistantService,
 		AssistantProviders: assistantProviders,
 		ChatLog:            chatLogService,
 		PricingAliases:     pricingAliases,
-		PricingRates:       catalogIndex,
+		PricingRates:       rt.pricingRates,
 		SourceSettings:     pricingAliases,
 	})
 	listener, err := net.Listen("tcp", addr)
@@ -359,16 +268,16 @@ func cmdWeb(args []string) error {
 		fmt.Printf("settings:   %s (pricing aliases, assistant providers)\n", pricingAliases.Path())
 	}
 	fmt.Printf("source:     %s\n", selectedSource)
-	if selectedSource == source.SourceClaudeCode || *claudeHome != "" || os.Getenv(config.EnvClaudeConfigDir) != "" {
+	if selectedSource == source.SourceClaudeCode || *flags.claudeHome != "" || os.Getenv(config.EnvClaudeConfigDir) != "" {
 		fmt.Printf("claude:    %s (%s)\n", claudeSelection.Path, claudeSelection.Source)
 	}
-	if selectedSource == source.SourceCodex || *codexHome != "" || os.Getenv(config.EnvCodexHome) != "" {
+	if selectedSource == source.SourceCodex || *flags.codexHome != "" || os.Getenv(config.EnvCodexHome) != "" {
 		fmt.Printf("codex:     %s (%s)\n", codexSelection.Path, codexSelection.Source)
 	}
-	if selectedSource == source.SourceKimiCode || *kimiHome != "" || os.Getenv(config.EnvKimiCodeHome) != "" {
+	if selectedSource == source.SourceKimiCode || *flags.kimiHome != "" || os.Getenv(config.EnvKimiCodeHome) != "" {
 		fmt.Printf("kimi:      %s (%s)\n", kimiSelection.Path, kimiSelection.Source)
 	}
-	if selectedSource == source.SourceQwenCode || *qwenHome != "" || os.Getenv(config.EnvQwenCodeHome) != "" {
+	if selectedSource == source.SourceQwenCode || *flags.qwenHome != "" || os.Getenv(config.EnvQwenCodeHome) != "" {
 		fmt.Printf("qwen:      %s (%s)\n", qwenSelection.Path, qwenSelection.Source)
 	}
 	if _, err := os.Stat(config.DefaultClaudeRateLimitsPath()); os.IsNotExist(err) {
@@ -438,7 +347,9 @@ func openAssistantChatStore(ctx context.Context, logger *slog.Logger) *chatstore
 }
 
 // newWebAnalyticsAgent intentionally appears only in cmdWeb wiring. The TUI
-// remains fully local/offline and never constructs an outbound LLM client.
+// never constructs an outbound LLM client; its only network use is the
+// provider quota lookups (Kimi, MiniMax) it shares with the web dashboard
+// through dashboardRuntime.quotas.
 func newWebAnalyticsAgent(registry *source.Registry, cacheIntegrity analyticsagent.CacheIntegrityProvider, logger *slog.Logger, chatLog *chatstore.Store, providers ...*analyticsagent.AssistantProviderRegistry) *analyticsagent.Service {
 	if logger == nil {
 		logger = slog.Default()
@@ -508,17 +419,7 @@ func cmdTUI(args []string) error {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
-	dbPath := fs.String("db", "", "explicit OpenCode SQLite database path")
-	cacheDBPath := fs.String("cache-db", "", "explicit dashboard cache SQLite database path")
-	rebuildCache := fs.Bool("rebuild-cache", false, "remove the dashboard usage cache before running")
-	noCache := fs.Bool("no-cache", false, "run without the dashboard usage cache")
-	channel := fs.String("channel", "", "channel-specific OpenCode database to use")
-	sourceFlag := fs.String("source", string(source.SourceOpenCode), "initial data source: opencode, claude_code, codex, kimi_code, qwen_code, or antigravity")
-	claudeHome := fs.String("claude-home", "", "explicit Claude Code config directory")
-	codexHome := fs.String("codex-home", "", "explicit Codex config directory")
-	kimiHome := fs.String("kimi-home", "", "explicit Kimi Code home directory")
-	qwenHome := fs.String("qwen-home", "", "explicit Qwen Code home directory")
-	antigravityHome := fs.String("antigravity-home", "", "Antigravity data directory (default ~/.gemini/antigravity)")
+	flags := registerDashboardFlags(fs, "remove the dashboard usage cache before running")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: opencode-dashboard tui [--db <path>] [--cache-db <path>] [--rebuild-cache] [--no-cache] [--channel <name>] [--source <id>] [--claude-home <dir>] [--codex-home <dir>] [--kimi-home <dir>] [--qwen-home <dir>] [--antigravity-home <dir>]\n\n")
 		fmt.Fprintln(fs.Output(), "Starts the local terminal dashboard. Switch source (S) and time range (T) live.")
@@ -534,34 +435,122 @@ func cmdTUI(args []string) error {
 		fs.Usage()
 		return fmt.Errorf("tui does not accept positional arguments")
 	}
-	if err := validateCacheFlags(*noCache, *rebuildCache); err != nil {
+	rt, err := openDashboardRuntime(context.Background(), fs, flags, nil)
+	if err != nil {
 		return err
+	}
+	defer rt.Close()
+
+	return tui.Run(rt.registry, tui.Options{Version: version.BuildInfo(), Quotas: rt.quotas})
+}
+
+// dashboardFlags are the data-source and cache flags the web and tui commands
+// share verbatim, so both front ends resolve the same databases and homes.
+type dashboardFlags struct {
+	dbPath          *string
+	cacheDBPath     *string
+	rebuildCache    *bool
+	noCache         *bool
+	channel         *string
+	source          *string
+	claudeHome      *string
+	codexHome       *string
+	kimiHome        *string
+	qwenHome        *string
+	antigravityHome *string
+}
+
+// registerDashboardFlags declares the shared flags on fs. rebuildCacheUsage is
+// the one help string that differs per command ("before serving"/"running").
+func registerDashboardFlags(fs *flag.FlagSet, rebuildCacheUsage string) *dashboardFlags {
+	return &dashboardFlags{
+		dbPath:          fs.String("db", "", "explicit OpenCode SQLite database path"),
+		cacheDBPath:     fs.String("cache-db", "", "explicit dashboard cache SQLite database path"),
+		rebuildCache:    fs.Bool("rebuild-cache", false, rebuildCacheUsage),
+		noCache:         fs.Bool("no-cache", false, "run without the dashboard usage cache"),
+		channel:         fs.String("channel", "", "channel-specific OpenCode database to use"),
+		source:          fs.String("source", string(source.SourceOpenCode), "initial data source: opencode, claude_code, codex, kimi_code, qwen_code, or antigravity"),
+		claudeHome:      fs.String("claude-home", "", "explicit Claude Code config directory"),
+		codexHome:       fs.String("codex-home", "", "explicit Codex config directory"),
+		kimiHome:        fs.String("kimi-home", "", "explicit Kimi Code home directory"),
+		qwenHome:        fs.String("qwen-home", "", "explicit Qwen Code home directory"),
+		antigravityHome: fs.String("antigravity-home", "", "Antigravity data directory (default ~/.gemini/antigravity)"),
+	}
+}
+
+// dashboardRuntime is the one data layer behind both front ends: the source
+// registry that serves /api/v1 and the quota service that serves
+// /api/v1/quotas. cmdWeb exposes it over HTTP; cmdTUI reads it in-process, so
+// the terminal dashboard can never drift onto a data path of its own.
+type dashboardRuntime struct {
+	registry       *source.Registry
+	cache          *cacheRuntime
+	cacheSelection config.PathSelection
+	quotas         *quota.Service
+	settings       *pricingalias.Store
+	pricingRates   *source.CatalogIndex
+	db             dbSelection
+	// startupSource is the source both front ends open on: the --source flag
+	// when given, otherwise the first enabled source with data.
+	startupSource source.SourceID
+
+	claude      config.PathSelection
+	codex       config.PathSelection
+	kimi        config.PathSelection
+	qwen        config.PathSelection
+	antigravity config.PathSelection
+}
+
+// Close releases the runtime in dependency order: sources, then the cache
+// they read through, then the settings store both consult.
+func (rt *dashboardRuntime) Close() {
+	if rt == nil {
+		return
+	}
+	if rt.registry != nil {
+		_ = rt.registry.Close()
+	}
+	if rt.cache != nil {
+		_ = rt.cache.Close()
+	}
+	if rt.settings != nil {
+		_ = rt.settings.Close()
+	}
+}
+
+// openDashboardRuntime is the shared bootstrap for cmdWeb and cmdTUI. From the
+// parsed flags it resolves every source home and database, opens the settings
+// store, the OpenCode store and the usage cache, registers the sources, picks
+// the startup source, and builds the quota service. logger receives cache
+// activity; nil keeps it silent (the TUI owns the terminal).
+func openDashboardRuntime(ctx context.Context, fs *flag.FlagSet, flags *dashboardFlags, logger *slog.Logger) (*dashboardRuntime, error) {
+	if err := validateCacheFlags(*flags.noCache, *flags.rebuildCache); err != nil {
+		return nil, err
+	}
+	selectedSource, err := parseSourceSelection(*flags.source)
+	if err != nil {
+		return nil, err
+	}
+	rt := &dashboardRuntime{
+		claude:      config.ResolveClaudeHome(*flags.claudeHome),
+		codex:       config.ResolveCodexHome(*flags.codexHome),
+		kimi:        config.ResolveKimiHome(*flags.kimiHome),
+		qwen:        config.ResolveQwenHome(*flags.qwenHome),
+		antigravity: config.ResolveAntigravityHome(*flags.antigravityHome),
+	}
+	rt.db, err = resolveDBSelection(*flags.dbPath, *flags.channel)
+	if err != nil {
+		return nil, err
 	}
 
-	selectedSource, err := parseSourceSelection(*sourceFlag)
+	rt.settings, err = openPricingAliasStore(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	claudeSelection := config.ResolveClaudeHome(*claudeHome)
-	codexSelection := config.ResolveCodexHome(*codexHome)
-	kimiSelection := config.ResolveKimiHome(*kimiHome)
-	qwenSelection := config.ResolveQwenHome(*qwenHome)
-	antigravitySelection := config.ResolveAntigravityHome(*antigravityHome)
-
-	selection, err := resolveDBSelection(*dbPath, *channel)
+	settings, _, err := rt.settings.SourceSettings(ctx)
 	if err != nil {
-		return err
-	}
-
-	ctx := context.Background()
-	pricingAliases, err := openPricingAliasStore(ctx)
-	if err != nil {
-		return err
-	}
-	defer pricingAliases.Close()
-	settings, _, err := pricingAliases.SourceSettings(ctx)
-	if err != nil {
-		return err
+		_ = rt.settings.Close()
+		return nil, err
 	}
 	explicitSource := false
 	fs.Visit(func(f *flag.Flag) {
@@ -570,57 +559,70 @@ func cmdTUI(args []string) error {
 		}
 	})
 	if enabled, exists := settings[selectedSource]; exists && !enabled && explicitSource {
-		return source.DisabledSourceError{ID: selectedSource}
+		_ = rt.settings.Close()
+		return nil, source.DisabledSourceError{ID: selectedSource}
 	}
 	var st *store.Store
 	if enabled, exists := settings[source.SourceOpenCode]; !exists || enabled {
 		var openErr error
-		st, openErr = openValidatedStore(ctx, selection.Path)
+		st, openErr = openValidatedStore(ctx, rt.db.Path)
 		if openErr != nil && explicitSource && selectedSource == source.SourceOpenCode {
-			return openErr
+			_ = rt.settings.Close()
+			return nil, openErr
 		}
 	}
-
-	cacheSelection := config.ResolveCacheDB(*cacheDBPath)
-	cacheRuntime, err := openCacheRuntime(ctx, cacheSelection, *rebuildCache, *noCache)
-	if err != nil {
+	closeEarly := func() {
 		if st != nil {
 			_ = st.Close()
 		}
-		return err
+		_ = rt.settings.Close()
 	}
-	catalogIndex := source.NewCatalogIndex()
-	registry, err := buildWebRegistry(
-		cacheRuntime, st, selection, selectedSource,
-		claudeSelection, *claudeHome, codexSelection, *codexHome,
+
+	rt.cacheSelection = config.ResolveCacheDB(*flags.cacheDBPath)
+	rt.cache, err = openCacheRuntime(ctx, rt.cacheSelection, *flags.rebuildCache, *flags.noCache)
+	if err != nil {
+		closeEarly()
+		return nil, err
+	}
+	rt.cache.SetLogger(logger)
+	rt.pricingRates = source.NewCatalogIndex()
+	rt.registry, err = buildWebRegistry(
+		rt.cache, st, rt.db, selectedSource,
+		rt.claude, *flags.claudeHome, rt.codex, *flags.codexHome,
 		extraRegistrySelection{
-			kimi:           &homeRegistrySelection{selection: kimiSelection, explicitHome: *kimiHome},
-			qwen:           &homeRegistrySelection{selection: qwenSelection, explicitHome: *qwenHome},
-			antigravity:    &homeRegistrySelection{selection: antigravitySelection, explicitHome: *antigravityHome},
-			preferences:    pricingAliases,
-			pricingAliases: pricingAliases,
-			pricingRates:   catalogIndex,
+			kimi:           &homeRegistrySelection{selection: rt.kimi, explicitHome: *flags.kimiHome},
+			qwen:           &homeRegistrySelection{selection: rt.qwen, explicitHome: *flags.qwenHome},
+			antigravity:    &homeRegistrySelection{selection: rt.antigravity, explicitHome: *flags.antigravityHome},
+			preferences:    rt.settings,
+			pricingAliases: rt.settings,
+			pricingRates:   rt.pricingRates,
 		},
 	)
 	if err != nil {
-		if st != nil {
-			_ = st.Close()
-		}
-		return err
+		_ = rt.cache.Close()
+		closeEarly()
+		return nil, err
 	}
-	defer cacheRuntime.Close()
-	defer registry.Close()
 	if !explicitSource {
-		for _, info := range registry.List(ctx) {
+		for _, info := range rt.registry.List(ctx) {
 			if info.Enabled && info.Available {
-				registry.SetStartupID(info.ID)
+				rt.registry.SetStartupID(info.ID)
 				selectedSource = info.ID
 				break
 			}
 		}
 	}
+	rt.startupSource = selectedSource
 
-	return tui.Run(registry, tui.Options{Version: version.BuildInfo()})
+	rt.quotas = quota.NewService(quota.Options{
+		CodexHome:          rt.codex.Path,
+		ClaudeSnapshotPath: config.DefaultClaudeRateLimitsPath(),
+		OpenCodeDBPath:     rt.db.Path,
+		KimiHome:           rt.kimi.Path,
+		MiniMaxAuthPath:    config.DefaultOpenCodeAuthPath(),
+		SourceEnabled:      rt.registry.Enabled,
+	})
+	return rt, nil
 }
 
 func cmdVersion(args []string) error {

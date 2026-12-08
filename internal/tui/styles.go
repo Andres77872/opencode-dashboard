@@ -13,6 +13,9 @@ type styles struct {
 	TabRow         lipgloss.Style
 	TabActive      lipgloss.Style
 	TabInactive    lipgloss.Style
+	TabStrip       lipgloss.Style // one-row tab bar for short or narrow terminals
+	TabChipActive  lipgloss.Style
+	TabChip        lipgloss.Style
 	ContentArea    lipgloss.Style
 	Panel          lipgloss.Style
 	PanelTitle     lipgloss.Style
@@ -21,6 +24,7 @@ type styles struct {
 	Accent         lipgloss.Style
 	Success        lipgloss.Style
 	Danger         lipgloss.Style
+	Warn           lipgloss.Style
 	Info           lipgloss.Style
 	MetricCard     lipgloss.Style
 	MetricLabel    lipgloss.Style
@@ -117,6 +121,20 @@ func newStyles() styles {
 			BorderBackground(lipgloss.Color(bg2)).
 			Padding(0, 1),
 
+		TabStrip: lipgloss.NewStyle().
+			Background(lipgloss.Color(bg1)),
+
+		// Chips carry the active cue in colour, weight and the bracket-free
+		// label itself, so the strip stays readable in 16 colours.
+		TabChipActive: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(bg0)).
+			Background(lipgloss.Color(accent)).
+			Bold(true),
+
+		TabChip: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(muted)).
+			Background(lipgloss.Color(bg1)),
+
 		ContentArea: lipgloss.NewStyle().
 			Background(lipgloss.Color(bg1)),
 
@@ -138,6 +156,7 @@ func newStyles() styles {
 			Bold(true),
 		Success: lipgloss.NewStyle().Foreground(lipgloss.Color(green)),
 		Danger:  lipgloss.NewStyle().Foreground(lipgloss.Color(red)),
+		Warn:    lipgloss.NewStyle().Foreground(lipgloss.Color(accent)),
 		Info:    lipgloss.NewStyle().Foreground(lipgloss.Color(blue)),
 
 		MetricCard: lipgloss.NewStyle().

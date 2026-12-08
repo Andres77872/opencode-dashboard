@@ -309,6 +309,102 @@ func TestListAndDeleteSessions(t *testing.T) {
 	}
 }
 
+func TestRenameSession(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	receipt := appendTurn(t, store, Turn{UserContent: "original question", AssistantContent: "answer"})
+
+	before, err := store.GetSession(ctx, receipt.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+
+	title, err := store.RenameSession(ctx, receipt.SessionID, "  Weekly   cost\nreview ")
+	if err != nil {
+		t.Fatalf("RenameSession: %v", err)
+	}
+	if title != "Weekly cost review" {
+		t.Fatalf("stored title = %q, want it collapsed to one line", title)
+	}
+	after, err := store.GetSession(ctx, receipt.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if after.Session.Title != "Weekly cost review" {
+		t.Fatalf("title after rename = %q", after.Session.Title)
+	}
+	if after.Session.UpdatedMS != before.Session.UpdatedMS {
+		t.Fatal("a rename must not change updated_ms, which orders the listing")
+	}
+
+	// A later turn keeps the chosen title instead of re-deriving one.
+	next := appendTurn(t, store, Turn{SessionID: receipt.SessionID, UserContent: "follow-up", AssistantContent: "more"})
+	if next.Title != "Weekly cost review" {
+		t.Fatalf("title after a follow-up turn = %q", next.Title)
+	}
+
+	long, err := store.RenameSession(ctx, receipt.SessionID, strings.Repeat("x", MaxTitleLength+20))
+	if err != nil {
+		t.Fatalf("RenameSession long: %v", err)
+	}
+	if got := len([]rune(long)); got != MaxTitleLength {
+		t.Fatalf("long title stored with %d runes, want %d", got, MaxTitleLength)
+	}
+
+	if _, err := store.RenameSession(ctx, receipt.SessionID, " \n\t "); !errors.Is(err, ErrInvalidTitle) {
+		t.Fatalf("blank title error = %v, want ErrInvalidTitle", err)
+	}
+	if _, err := store.RenameSession(ctx, "cs_00000000000000000000000000000000", "x"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("missing session error = %v, want ErrSessionNotFound", err)
+	}
+	if _, err := store.RenameSession(ctx, "not-a-session", "x"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("malformed id error = %v, want ErrSessionNotFound", err)
+	}
+}
+
+func TestDeleteAllSessions(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	key, err := store.HistoryKey(ctx)
+	if err != nil {
+		t.Fatalf("HistoryKey: %v", err)
+	}
+	appendTurn(t, store, Turn{
+		UserContent: "alpha", AssistantContent: "answer",
+		ToolCalls: []ToolCall{{Name: "get_overview", OK: true}}, Subagents: []SubagentRun{{Agent: "trend_analyst"}},
+	})
+	appendTurn(t, store, Turn{UserContent: "beta", AssistantContent: "answer"})
+
+	deleted, err := store.DeleteAllSessions(ctx)
+	if err != nil {
+		t.Fatalf("DeleteAllSessions: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+	for _, table := range []string{"chat_sessions", "chat_turns", "chat_messages", "chat_tool_calls", "chat_subagent_runs"} {
+		var remaining int
+		if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&remaining); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if remaining != 0 {
+			t.Fatalf("%s kept %d rows", table, remaining)
+		}
+	}
+	// Signatures on answers issued after the wipe must still verify with the
+	// same key, so the key itself is not part of what gets cleared.
+	again, err := store.HistoryKey(ctx)
+	if err != nil {
+		t.Fatalf("HistoryKey after wipe: %v", err)
+	}
+	if string(again) != string(key) {
+		t.Fatal("clearing conversations rotated the history key")
+	}
+	if deleted, err = store.DeleteAllSessions(ctx); err != nil || deleted != 0 {
+		t.Fatalf("second DeleteAllSessions = (%d, %v), want (0, nil)", deleted, err)
+	}
+}
+
 func TestTitleFromPrompt(t *testing.T) {
 	if got := TitleFromPrompt("  many \n words   here "); got != "many words here" {
 		t.Fatalf("TitleFromPrompt = %q", got)

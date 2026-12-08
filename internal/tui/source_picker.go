@@ -24,11 +24,13 @@ func sourceUnavailableReason(info source.SourceInfo) string {
 }
 
 func (m *model) openSourcePicker() {
-	_ = m.registry.RefreshPreferences(context.Background())
 	infos := []source.SourceInfo{}
-	for _, info := range m.registry.List(context.Background()) {
-		if info.Enabled {
-			infos = append(infos, info)
+	if m.registry != nil {
+		_ = m.registry.RefreshPreferences(context.Background())
+		for _, info := range m.registry.List(context.Background()) {
+			if info.Enabled {
+				infos = append(infos, info)
+			}
 		}
 	}
 	cursor := 0
@@ -50,20 +52,15 @@ func (m *model) switchSource(id source.SourceID) (tea.Model, tea.Cmd) {
 	// Preserve the source-independent Overview aggregate so it doesn't flash empty
 	// while the per-source tabs reload for the newly selected source.
 	m.data = dashboardData{AllOverview: m.data.AllOverview}
-	m.dailyCursor = 0
-	m.dailyBreakdown = dailyBreakdownOverall
+	m.dailyCursor = -1
 	m.models = modelTableState{sort: m.models.sort}
 	m.tools = toolTableState{sort: m.tools.sort}
 	m.projects = projectTableState{sort: m.projects.sort}
-	m.sessions = sessionTableState{page: 1, sort: m.sessions.sort}
-	m.sessionDetail = sessionOverlayState{}
-	m.projectDetail = projectDetailOverlayState{}
-	m.dayMessages = dayMessagesOverlayState{}
-	m.messageDetail = messageDetailOverlayState{}
-	m.config = configState{section: -1, expanded: make(map[string]bool)}
+	m.sessions = sessionTableState{page: 1, pageSize: m.sessions.pageSize, sort: m.sessions.sort}
 	m.filterMode = false
 	m.loaded = false
 	m.loadErr = nil
+	m.sessionsLoading = false
 	m.sourcePicker = sourcePickerOverlayState{}
 
 	return m, m.loadAllForCurrent()
@@ -86,7 +83,15 @@ func (m *model) updateSourcePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		p.cursor = clamp(p.cursor+1, 0, max(count-1, 0))
 		p.err = ""
 		return m, nil
-	case matches(key, m.keys.Toggle...):
+	case matches(key, m.keys.Top...):
+		p.cursor = 0
+		p.err = ""
+		return m, nil
+	case matches(key, m.keys.Bottom...):
+		p.cursor = max(count-1, 0)
+		p.err = ""
+		return m, nil
+	case matches(key, m.keys.Select...):
 		if count == 0 || p.cursor < 0 || p.cursor >= count {
 			return m, nil
 		}
@@ -104,7 +109,7 @@ func (m *model) updateSourcePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	return m, nil
 }
 
-func (m *model) renderSourcePicker(base string, bodyHeight int) string {
+func (m *model) renderSourcePicker(bodyHeight int) string {
 	s := m.styles
 	p := m.sourcePicker
 
@@ -134,7 +139,5 @@ func (m *model) renderSourcePicker(base string, bodyHeight int) string {
 	}
 	lines = append(lines, "", s.Muted.Render("Enter select • j/k move • Esc cancel"))
 
-	panelWidth := max(min(m.width-8, 52), 36)
-	box := s.OverlayPanel.Width(panelWidth).Render(joinLines(lines...))
-	return m.placeOverlay(box, bodyHeight)
+	return m.placeOverlay(s.OverlayPanel, m.overlayWidth(52), lines, bodyHeight)
 }

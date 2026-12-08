@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	lipgloss "charm.land/lipgloss/v2"
@@ -28,229 +27,208 @@ type tableViewState struct {
 	sortLabel   string
 }
 
-func renderModels(s styles, width, height int, items []stats.ModelEntry, total int, state tableViewState) string {
-	rows := []string{
-		s.PanelTitle.Render("Models"),
-		s.Muted.Render("Top usage with leader summary, cost share, and avg/msg."),
+// tableTab is everything a dense table tab shows, in the order it is laid
+// out: heading, headline numbers, the table, an optional cost legend, the
+// filter prompt while typing, and a status row.
+type tableTab struct {
+	title    string
+	subtitle string
+	kpis     []kpi
+	header   string
+	count    int                      // rows the table could show
+	rows     func(limit int) []string // renders at most limit rows around the cursor
+	empty    string
+	legend   string
+	status   string
+
+	filterMode  bool
+	filterDraft string
+}
+
+const (
+	tableKPICardsFrom = 24 // tab height at which headline numbers become cards
+	tableKPIStripFrom = 12 // below this the headline numbers give way to rows
+	tableMinRows      = 3
+)
+
+// tableRowsBudget is how many table rows fit in a tab of this size, and how
+// many rows the headline numbers (0, 1 strip, or 3 cards) and separators take.
+func tableRowsBudget(width, height int, t tableTab) (rows, kpiRows, gaps int) {
+	fixed := 3 // heading, table header, status
+	if t.filterMode {
+		fixed++
 	}
-
-	// KPI cards row
-	if len(items) > 0 {
-		totalSessions := int64(0)
-		totalMessages := int64(0)
-		totalCost := 0.0
-		for _, item := range items {
-			totalSessions += item.Sessions
-			totalMessages += item.Messages
-			totalCost += item.Cost
-		}
-		avgCostPerMsg := 0.0
-		if totalMessages > 0 {
-			avgCostPerMsg = totalCost / float64(totalMessages)
-		}
-		if width >= 80 {
-			cardWidth := max((width-8)/4, 18)
-			modelsKPI := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Models", formatInt(int64(len(items))), "", cardWidth),
-				compactMetricCard(s, "Cost", formatMoney(totalCost), "", cardWidth),
-				compactMetricCard(s, "Sessions", formatInt(totalSessions), "", cardWidth),
-				compactMetricCard(s, "Avg $/msg", formatMoney(avgCostPerMsg), "", cardWidth),
-			)
-			rows = append(rows, modelsKPI)
-		} else {
-			cardWidth := max((width-8)/2, 18)
-			row1 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Models", formatInt(int64(len(items))), "", cardWidth),
-				compactMetricCard(s, "Cost", formatMoney(totalCost), "", cardWidth),
-			)
-			row2 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Sessions", formatInt(totalSessions), "", cardWidth),
-				compactMetricCard(s, "Avg $/msg", formatMoney(avgCostPerMsg), "", cardWidth),
-			)
-			rows = append(rows, row1, row2)
-		}
+	if t.legend != "" {
+		fixed++
 	}
-
-	// Leader section (top 3 by cost) - reusable helper
-	if len(items) >= 2 {
-		totalCost := 0.0
-		for _, item := range items {
-			totalCost += item.Cost
-		}
-		leaders := make([]LeaderEntry, min(3, len(items)))
-		for i := 0; i < len(leaders); i++ {
-			leaders[i] = LeaderEntry{Name: items[i].ModelID, Value: items[i].Cost}
-		}
-		leaderSection := renderLeaderSection(s, width, leaders, totalCost, "#%d", formatMoney)
-		if leaderSection != "" {
-			rows = append(rows, "", leaderSection)
-		}
-
-		// Usage leader (by messages)
-		sortedByMsgs := make([]stats.ModelEntry, len(items))
-		copy(sortedByMsgs, items)
-		sort.Slice(sortedByMsgs, func(i, j int) bool {
-			if sortedByMsgs[i].Messages != sortedByMsgs[j].Messages {
-				return sortedByMsgs[i].Messages > sortedByMsgs[j].Messages
-			}
-			return sortedByMsgs[i].Cost > sortedByMsgs[j].Cost
-		})
-		usageTotal := sortedByMsgs[0].Messages
-		usageLeaders := make([]LeaderEntry, min(3, len(sortedByMsgs)))
-		for i := 0; i < len(usageLeaders); i++ {
-			usageLeaders[i] = LeaderEntry{Name: sortedByMsgs[i].ModelID, Value: float64(sortedByMsgs[i].Messages)}
-		}
-		usageSection := renderLeaderSection(s, width, usageLeaders, float64(usageTotal), "#%d", func(v float64) string { return formatInt(int64(v)) })
-		if usageSection != "" {
-			rows = append(rows, "", s.Muted.Render("Most used"), usageSection)
-		}
-
-		// Efficiency leader (best $/msg)
-		effCandidates := make([]stats.ModelEntry, 0, len(items))
-		for _, item := range items {
-			if item.Messages > 0 {
-				effCandidates = append(effCandidates, item)
-			}
-		}
-		if len(effCandidates) >= 2 {
-			sort.Slice(effCandidates, func(i, j int) bool {
-				ratioI := effCandidates[i].Cost / float64(effCandidates[i].Messages)
-				ratioJ := effCandidates[j].Cost / float64(effCandidates[j].Messages)
-				return ratioI < ratioJ
-			})
-			maxEfficiency := effCandidates[len(effCandidates)-1].Cost / float64(effCandidates[len(effCandidates)-1].Messages)
-			effLeaders := make([]LeaderEntry, min(3, len(effCandidates)))
-			for i := 0; i < len(effLeaders); i++ {
-				ratio := effCandidates[i].Cost / float64(effCandidates[i].Messages)
-				effLeaders[i] = LeaderEntry{Name: effCandidates[i].ModelID, Value: ratio}
-			}
-			effSection := renderLeaderSection(s, width, effLeaders, maxEfficiency, "#%d", formatMoney)
-			if effSection != "" {
-				rows = append(rows, "", s.Muted.Render("Best $/msg"), effSection)
-			}
+	gaps = 2
+	if len(t.kpis) > 0 {
+		switch {
+		case height >= tableKPICardsFrom && width >= 80 && width/len(t.kpis) >= 18:
+			kpiRows = 3
+		case height >= tableKPIStripFrom:
+			kpiRows = 1
 		}
 	}
-
-	rows = append(rows, "")
-
-	// Width thresholds for progressive column drop
-	showAvgPerMsg := width >= 95
-	showCostShare := width >= 110
-	showTokenBar := width >= 130
-	showTokenCols := width >= 160
-	showAvgTokens := width >= 175 // avg tokens/msg — richest column, drops first
-
-	// Calculate dynamic widths
-	nameWidth := max(width-42, 16)
-	if showAvgPerMsg && !showCostShare {
-		nameWidth = max(width-50, 16)
-	} else if showAvgPerMsg && showCostShare && !showTokenBar {
-		nameWidth = max(width-74, 16)
-	} else if showCostShare && !showTokenBar {
-		nameWidth = max(width-62, 16)
-	} else if showTokenBar && !showTokenCols {
-		nameWidth = max(width-86, 16) // +TOKENS(12) on top of avg+share combo
-	} else if showTokenCols && showAvgTokens {
-		nameWidth = max(width-115, 16) // +AT/MSG(9) on top of token cols
-	} else if showTokenCols {
-		nameWidth = max(width-106, 16) // +IN(6)+OUT(6)+REAS(8)+CR(6)+CW(6) on top of avg+share
+	rows = height - fixed - gaps - kpiRows
+	if rows < tableMinRows && kpiRows > 0 {
+		rows += kpiRows
+		kpiRows = 0
 	}
+	if rows < tableMinRows {
+		rows += gaps
+		gaps = 0
+	}
+	return max(rows, 1), kpiRows, gaps
+}
 
-	// Build header based on available columns
-	headerParts := []string{padRight("MODEL", nameWidth), padRight("PROVIDER", 12), padLeft("SESS", 6), padLeft("MSG", 6)}
-	if showAvgPerMsg {
-		headerParts = append(headerParts, padLeft("AVG$", 8))
-	}
-	headerParts = append(headerParts, padLeft("COST", 10))
-	if showCostShare {
-		headerParts = append(headerParts, padLeft("SHARE", 12))
-	}
-	if showTokenCols {
-		headerParts = append(headerParts, padLeft("IN", 6), padLeft("OUT", 6), padLeft("REAS", 8), padLeft("C_RD", 6), padLeft("C_WR", 6))
-	} else if showTokenBar {
-		headerParts = append(headerParts, padLeft("TOKENS", 12))
-	}
-	if showAvgTokens {
-		headerParts = append(headerParts, padLeft("AT/MSG", 8))
-	}
-	rows = append(rows, s.TableHeader.Render(strings.Join(headerParts, " ")))
+// renderTableTab lays a table tab out inside width x height. The table takes
+// every row the chrome does not need; on short terminals the headline numbers
+// shrink to a strip and then disappear so the table keeps its rows.
+func renderTableTab(s styles, width, height int, t tableTab) []string {
+	budget, kpiRows, gaps := tableRowsBudget(width, height, t)
 
-	costSeen := map[stats.CostStatus]bool{}
-	limit := min(len(items), max(height-len(rows)-4, 5))
-	if len(items) == 0 {
-		message := "No assistant model usage found."
-		if state.filter != "" {
-			message = "No models match the current filter."
-		}
-		rows = append(rows, s.Muted.Render(message))
+	head := s.PanelTitle.Render(t.title)
+	if room := width - lipgloss.Width(head) - 2; t.subtitle != "" && room >= 20 {
+		head += s.Muted.Render("  " + truncateWithEllipsis(t.subtitle, room))
+	}
+	lines := []string{head}
+	if kpiRows > 0 {
+		lines = append(lines, renderKPIs(s, width, kpiRows == 3, t.kpis)...)
+	}
+	if gaps > 0 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, t.header)
+	if t.count == 0 {
+		lines = append(lines, s.Muted.Render("  "+truncateWithEllipsis(t.empty, width-2)))
 	} else {
-		totalCost := 0.0
-		maxTotalTokens := int64(0)
-		for _, item := range items {
-			totalCost += item.Cost
-			totalTokens := item.Tokens.Input + item.Tokens.Output + item.Tokens.Reasoning + item.Tokens.Cache.Read + item.Tokens.Cache.Write
-			if totalTokens > maxTotalTokens {
-				maxTotalTokens = totalTokens
+		lines = append(lines, t.rows(budget)...)
+	}
+	if t.legend != "" {
+		lines = append(lines, t.legend)
+	}
+	if gaps > 0 {
+		lines = append(lines, "")
+	}
+	if t.filterMode {
+		lines = append(lines, s.FilterPrompt.Render(clipLine("/ "+t.filterDraft+"_", width)))
+	}
+	return append(lines, s.Muted.Render(truncateWithEllipsis(t.status, width)))
+}
+
+// tableStatus is the status row of a client-filtered table.
+func tableStatus(state tableViewState, visible, total, budget int, noun string) string {
+	status := fmt.Sprintf("%d of %d %s • sort: %s", visible, total, noun, state.sortLabel)
+	if state.filter != "" {
+		status += " • filter: " + state.filter
+	}
+	if note := windowNote(visible, state.cursor, budget); note != "" {
+		status += " • " + note
+	}
+	if state.loading {
+		status += " • refreshing"
+	}
+	return status
+}
+
+// fitInt formats an integer with thousands separators when that fits the
+// column, and compactly ("12.3k") when it does not.
+func fitInt(v int64, width int) string {
+	if text := formatInt(v); len(text) <= width {
+		return text
+	}
+	return formatCompactInt(v)
+}
+
+func renderModels(s styles, width, height int, items []stats.ModelEntry, total int, state tableViewState) []string {
+	var totalSessions, totalMessages, maxTokens int64
+	totalCost := 0.0
+	costSeen := map[stats.CostStatus]bool{}
+	for _, item := range items {
+		totalSessions += item.Sessions
+		totalMessages += item.Messages
+		totalCost += item.Cost
+		maxTokens = max(maxTokens, totalTokenStats(item.Tokens))
+		costSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
+	}
+	avgCostPerMsg := 0.0
+	if totalMessages > 0 {
+		avgCostPerMsg = totalCost / float64(totalMessages)
+	}
+
+	cols := []tableColumn[stats.ModelEntry]{
+		{title: "MODEL", cell: func(m stats.ModelEntry) string { return oneLine(m.ModelID) }},
+		{title: "PROVIDER", width: 12, from: 64, cell: func(m stats.ModelEntry) string { return oneLine(m.ProviderID) }},
+		{title: "SESS", width: 6, right: true, cell: func(m stats.ModelEntry) string { return fitInt(m.Sessions, 6) }},
+		{title: "MSG", width: 7, right: true, cell: func(m stats.ModelEntry) string { return fitInt(m.Messages, 7) }},
+		{title: "AVG$", width: 8, right: true, from: 90, cell: func(m stats.ModelEntry) string {
+			avg := 0.0
+			if m.Messages > 0 {
+				avg = m.Cost / float64(m.Messages)
 			}
+			return formatMoneyProv(s, avg, m.CostStatus, m.CostProvenance, true)
+		}},
+		{title: "COST", width: 10, right: true, cell: func(m stats.ModelEntry) string {
+			return formatMoneyProv(s, m.Cost, m.CostStatus, m.CostProvenance, true)
+		}},
+		{title: "SHARE", width: 12, right: true, from: 100, cell: func(m stats.ModelEntry) string {
+			return progressBarWithPercent(s, m.Cost, totalCost, 12)
+		}},
+	}
+	if width >= 150 {
+		token := func(title string, w int, pick func(stats.TokenStats) int64) tableColumn[stats.ModelEntry] {
+			return tableColumn[stats.ModelEntry]{title: title, width: w, right: true, from: 150, cell: func(m stats.ModelEntry) string {
+				return formatCompactInt(pick(m.Tokens))
+			}}
 		}
-
-		start, end := tableWindow(len(items), state.cursor, limit)
-		for i := start; i < end; i++ {
-			item := items[i]
-			avgPerMsg := 0.0
-			if item.Messages > 0 {
-				avgPerMsg = item.Cost / float64(item.Messages)
-			}
-
-			lineParts := []string{
-				padRight(truncateWithEllipsis(item.ModelID, nameWidth), nameWidth),
-				padRight(truncateWithEllipsis(item.ProviderID, 12), 12),
-				padLeft(formatInt(item.Sessions), 6),
-				padLeft(formatInt(item.Messages), 6),
-			}
-			if showAvgPerMsg {
-				lineParts = append(lineParts, padLeft(formatMoneyProv(s, avgPerMsg, item.CostStatus, item.CostProvenance, true), 8))
-			}
-			lineParts = append(lineParts, padLeft(formatMoneyProv(s, item.Cost, item.CostStatus, item.CostProvenance, true), 10))
-			costSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
-			if showCostShare {
-				shareBar := progressBarWithPercent(s, item.Cost, totalCost, 12)
-				lineParts = append(lineParts, padLeft(shareBar, 12))
-			}
-			if showTokenCols {
-				lineParts = append(lineParts,
-					padLeft(formatCompactInt(item.Tokens.Input), 6),
-					padLeft(formatCompactInt(item.Tokens.Output), 6),
-					padLeft(formatCompactInt(item.Tokens.Reasoning), 8),
-					padLeft(formatCompactInt(item.Tokens.Cache.Read), 6),
-					padLeft(formatCompactInt(item.Tokens.Cache.Write), 6),
-				)
-			} else if showTokenBar {
-				totalTokens := item.Tokens.Input + item.Tokens.Output + item.Tokens.Reasoning + item.Tokens.Cache.Read + item.Tokens.Cache.Write
-				tokenBar := progressBarWithPercent(s, float64(totalTokens), float64(maxTotalTokens), 12)
-				lineParts = append(lineParts, padLeft(tokenBar, 12))
-			}
-			if showAvgTokens {
-				at := "-"
-				if item.AvgTokensPerMessage != nil {
-					at = formatCompactInt(int64(avgTokenTotal(item.AvgTokensPerMessage)))
+		cols = append(cols,
+			token("IN", 7, func(t stats.TokenStats) int64 { return t.Input }),
+			token("OUT", 7, func(t stats.TokenStats) int64 { return t.Output }),
+			token("REAS", 7, func(t stats.TokenStats) int64 { return t.Reasoning }),
+			token("C_RD", 7, func(t stats.TokenStats) int64 { return t.Cache.Read }),
+			token("C_WR", 7, func(t stats.TokenStats) int64 { return t.Cache.Write }),
+			tableColumn[stats.ModelEntry]{title: "AT/MSG", width: 8, right: true, from: 165, cell: func(m stats.ModelEntry) string {
+				if m.AvgTokensPerMessage == nil {
+					return "-"
 				}
-				lineParts = append(lineParts, padLeft(at, 8))
-			}
+				return formatCompactInt(int64(avgTokenTotal(m.AvgTokensPerMessage)))
+			}},
+		)
+	} else {
+		cols = append(cols, tableColumn[stats.ModelEntry]{title: "TOKENS", width: 12, right: true, from: 120, cell: func(m stats.ModelEntry) string {
+			return progressBarWithPercent(s, float64(totalTokenStats(m.Tokens)), float64(maxTokens), 12)
+		}})
+	}
+	cols = fitColumns(cols, width)
 
-			line := strings.Join(lineParts, " ")
-			if i == state.cursor {
-				rows = append(rows, s.TableRowActive.Render("> "+line))
-				continue
-			}
-			rows = append(rows, s.TableRow.Render("  "+line))
+	tab := tableTab{
+		title:    "Models",
+		subtitle: "usage and cost per model",
+		header:   renderTableHeader(s, cols),
+		count:    len(items),
+		rows: func(limit int) []string {
+			return renderTableRows(s, cols, items, state.cursor, limit)
+		},
+		empty:       "No assistant model usage found.",
+		legend:      provenanceLegendFor(s, width, costSeen),
+		filterMode:  state.filterMode,
+		filterDraft: state.filterDraft,
+	}
+	if state.filter != "" {
+		tab.empty = "No models match the current filter."
+	}
+	if len(items) > 0 {
+		tab.kpis = []kpi{
+			{"Models", formatInt(int64(len(items)))},
+			{"Cost", formatMoney(totalCost)},
+			{"Sessions", formatInt(totalSessions)},
+			{"Avg $/msg", formatMoney(avgCostPerMsg)},
 		}
 	}
-	if legend := provenanceLegendFor(s, width, costSeen); legend != "" {
-		rows = append(rows, legend)
-	}
-	rows = appendTableStatus(rows, s, state, len(items), total, "models")
-	return strings.TrimRight(joinLines(rows...), "\n")
+	budget, _, _ := tableRowsBudget(width, height, tab)
+	tab.status = tableStatus(state, len(items), total, budget, "models")
+	return renderTableTab(s, width, height, tab)
 }
 
 // provenanceLegendFor renders the legend from a set of seen cost statuses.
@@ -267,470 +245,227 @@ func provenanceLegendFor(s styles, width int, seen map[stats.CostStatus]bool) st
 	return renderProvenanceLegend(s, width, statuses...)
 }
 
-func renderTools(s styles, width, height int, items []stats.ToolEntry, total int, state tableViewState) string {
-	rows := []string{
-		s.PanelTitle.Render("Tools"),
-		s.Muted.Render("Top tool usage with leader summary, success rate, and status."),
+func renderTools(s styles, width, height int, items []stats.ToolEntry, total int, state tableViewState) []string {
+	var totalInvocations, totalSuccesses, totalFailures int64
+	for _, item := range items {
+		totalInvocations += item.Invocations
+		totalSuccesses += item.Successes
+		totalFailures += item.Failures
 	}
 
-	// KPI cards row
+	cols := fitColumns([]tableColumn[stats.ToolEntry]{
+		{title: "TOOL", cell: func(t stats.ToolEntry) string { return oneLine(t.Name) }},
+		{title: "RUNS", width: 7, right: true, cell: func(t stats.ToolEntry) string { return fitInt(t.Invocations, 7) }},
+		{title: "OK", width: 7, right: true, from: 64, cell: func(t stats.ToolEntry) string { return fitInt(t.Successes, 7) }},
+		{title: "ERR", width: 7, right: true, cell: func(t stats.ToolEntry) string {
+			text := fitInt(t.Failures, 7)
+			if t.Failures > 0 {
+				return s.Danger.Render(text)
+			}
+			return text
+		}},
+		{title: "RATE", width: 7, right: true, cell: func(t stats.ToolEntry) string {
+			return renderToolRate(s, t.Successes, t.Failures)
+		}},
+		{title: "SESS", width: 7, right: true, from: 70, cell: func(t stats.ToolEntry) string { return fitInt(t.Sessions, 7) }},
+		{title: "SHARE", width: 12, right: true, from: 100, cell: func(t stats.ToolEntry) string {
+			return progressBarWithPercent(s, float64(t.Invocations), float64(totalInvocations), 12)
+		}},
+		{title: "STATUS", width: 6, right: true, from: 116, cell: func(t stats.ToolEntry) string {
+			return renderToolStatus(s, t.Successes, t.Failures)
+		}},
+	}, width)
+
+	tab := tableTab{
+		title:    "Tools",
+		subtitle: "runs per tool; rate is successes over finished runs",
+		header:   renderTableHeader(s, cols),
+		count:    len(items),
+		rows: func(limit int) []string {
+			return renderTableRows(s, cols, items, state.cursor, limit)
+		},
+		empty:       "No tool invocation data found.",
+		filterMode:  state.filterMode,
+		filterDraft: state.filterDraft,
+	}
+	if state.filter != "" {
+		tab.empty = "No tools match the current filter."
+	}
 	if len(items) > 0 {
-		totalInvocations := int64(0)
-		totalFailures := int64(0)
-		for _, item := range items {
-			totalInvocations += item.Invocations
-			totalFailures += item.Failures
-		}
-		successRate := "--"
-		if totalInvocations > 0 {
-			successful := totalInvocations - totalFailures
-			rate := (float64(successful) / float64(totalInvocations)) * 100
-			successRate = fmt.Sprintf("%.1f%%", rate)
-		}
-		if width >= 80 {
-			cardWidth := max((width-8)/4, 18)
-			toolsKPI := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Tools", formatInt(int64(len(items))), "", cardWidth),
-				compactMetricCard(s, "Runs", formatInt(totalInvocations), "", cardWidth),
-				compactMetricCard(s, "Failures", formatInt(totalFailures), "", cardWidth),
-				compactMetricCard(s, "Success", successRate, "", cardWidth),
-			)
-			rows = append(rows, toolsKPI)
-		} else {
-			cardWidth := max((width-8)/2, 18)
-			row1 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Tools", formatInt(int64(len(items))), "", cardWidth),
-				compactMetricCard(s, "Runs", formatInt(totalInvocations), "", cardWidth),
-			)
-			row2 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Failures", formatInt(totalFailures), "", cardWidth),
-				compactMetricCard(s, "Success", successRate, "", cardWidth),
-			)
-			rows = append(rows, row1, row2)
+		tab.kpis = []kpi{
+			{"Tools", formatInt(int64(len(items)))},
+			{"Runs", formatInt(totalInvocations)},
+			{"Failures", formatInt(totalFailures)},
+			{"Success", formatToolRate(totalSuccesses, totalFailures)},
 		}
 	}
-
-	// Leader section (top 2 by invocations) - reusable helper
-	if len(items) >= 2 {
-		totalInvocations := int64(0)
-		for _, item := range items {
-			totalInvocations += item.Invocations
-		}
-		leaders := make([]LeaderEntry, min(2, len(items)))
-		for i := 0; i < len(leaders); i++ {
-			leaders[i] = LeaderEntry{Name: items[i].Name, Value: float64(items[i].Invocations)}
-		}
-		leaderSection := renderLeaderSection(s, width, leaders, float64(totalInvocations), "#%d", func(v float64) string { return formatInt(int64(v)) })
-		if leaderSection != "" {
-			rows = append(rows, "", leaderSection)
-		}
-
-		// Failure leader
-		failedTools := make([]stats.ToolEntry, 0, len(items))
-		for _, item := range items {
-			if item.Failures > 0 {
-				failedTools = append(failedTools, item)
-			}
-		}
-		if len(failedTools) >= 2 {
-			sort.Slice(failedTools, func(i, j int) bool {
-				return failedTools[i].Failures > failedTools[j].Failures
-			})
-			totalFailures := failedTools[0].Failures
-			failLeaders := make([]LeaderEntry, min(3, len(failedTools)))
-			for i := 0; i < len(failLeaders); i++ {
-				failLeaders[i] = LeaderEntry{Name: failedTools[i].Name, Value: float64(failedTools[i].Failures)}
-			}
-			failSection := renderLeaderSection(s, width, failLeaders, float64(totalFailures), "#%d", func(v float64) string { return formatInt(int64(v)) })
-			if failSection != "" {
-				rows = append(rows, "", s.Muted.Render("Most failed"), failSection)
-			}
-		}
-	}
-
-	rows = append(rows, "")
-
-	// Width thresholds for progressive column drop
-	showSuccessRate := width >= 100
-	showShare := width >= 120
-	showStatus := width >= 130
-
-	// Calculate dynamic widths
-	nameWidth := max(width-34, 16)
-	if showSuccessRate && !showShare && !showStatus {
-		nameWidth = max(width-42, 16)
-	} else if showSuccessRate && showShare && !showStatus {
-		nameWidth = max(width-64, 16)
-	} else if showSuccessRate && showShare && showStatus {
-		nameWidth = max(width-72, 16)
-	} else if showShare {
-		nameWidth = max(width-52, 16)
-	}
-
-	// Build header based on available columns
-	headerParts := []string{padRight("TOOL", nameWidth), padLeft("RUNS", 7), padLeft("OK", 7), padLeft("ERR", 7)}
-	if showSuccessRate {
-		headerParts = append(headerParts, padLeft("RATE", 8))
-	}
-	headerParts = append(headerParts, padLeft("SESS", 7))
-	if showShare {
-		headerParts = append(headerParts, padLeft("SHARE", 12))
-	}
-	if showStatus {
-		headerParts = append(headerParts, padLeft("STATUS", 8))
-	}
-	rows = append(rows, s.TableHeader.Render(strings.Join(headerParts, " ")))
-
-	limit := min(len(items), max(height-len(rows)-4, 5))
-	if len(items) == 0 {
-		message := "No tool invocation data found."
-		if state.filter != "" {
-			message = "No tools match the current filter."
-		}
-		rows = append(rows, s.Muted.Render(message))
-	} else {
-		totalInvocations := int64(0)
-		for _, item := range items {
-			totalInvocations += item.Invocations
-		}
-
-		start, end := tableWindow(len(items), state.cursor, limit)
-		for i := start; i < end; i++ {
-			item := items[i]
-			successRate := 0.0
-			if item.Invocations > 0 {
-				successRate = (float64(item.Successes) / float64(item.Invocations)) * 100
-			}
-
-			lineParts := []string{
-				padRight(truncateWithEllipsis(item.Name, nameWidth), nameWidth),
-				padLeft(formatInt(item.Invocations), 7),
-				padLeft(formatInt(item.Successes), 7),
-				padLeft(formatInt(item.Failures), 7),
-			}
-			if showSuccessRate {
-				rateText := "--"
-				if item.Invocations > 0 {
-					rateText = fmt.Sprintf("%.1f%%", successRate)
-				}
-				lineParts = append(lineParts, padLeft(rateText, 8))
-			}
-			lineParts = append(lineParts, padLeft(formatInt(item.Sessions), 7))
-			if showShare {
-				shareBar := progressBarWithPercent(s, float64(item.Invocations), float64(totalInvocations), 12)
-				lineParts = append(lineParts, padLeft(shareBar, 12))
-			}
-			if showStatus {
-				// Pass -1 for no-data case (invocations=0) per spec
-				badgeRate := successRate
-				if item.Invocations == 0 {
-					badgeRate = -1
-				}
-				statusBadge := renderStatusBadge(s, badgeRate)
-				lineParts = append(lineParts, padLeft(statusBadge, 8))
-			}
-
-			line := strings.Join(lineParts, " ")
-			if i == state.cursor {
-				rows = append(rows, s.TableRowActive.Render("> "+line))
-				continue
-			}
-			rows = append(rows, s.TableRow.Render("  "+line))
-		}
-	}
-	rows = appendTableStatus(rows, s, state, len(items), total, "tools")
-	return strings.TrimRight(joinLines(rows...), "\n")
+	budget, _, _ := tableRowsBudget(width, height, tab)
+	tab.status = tableStatus(state, len(items), total, budget, "tools")
+	return renderTableTab(s, width, height, tab)
 }
 
-func renderProjects(s styles, width, height int, items []stats.ProjectEntry, total int, state tableViewState) string {
-	rows := []string{
-		s.PanelTitle.Render("Projects"),
-		s.Muted.Render("Project concentration with leader summary, tokens, and share."),
-	}
-
-	// KPI cards row
-	if len(items) > 0 {
-		totalSessions := int64(0)
-		totalMessages := int64(0)
-		totalCost := 0.0
-		for _, item := range items {
-			totalSessions += item.Sessions
-			totalMessages += item.Messages
-			totalCost += item.Cost
-		}
-		if width >= 80 {
-			cardWidth := max((width-8)/4, 18)
-			projectsKPI := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Projects", formatInt(int64(len(items))), "", cardWidth),
-				compactMetricCard(s, "Sessions", formatInt(totalSessions), "", cardWidth),
-				compactMetricCard(s, "Messages", formatInt(totalMessages), "", cardWidth),
-				compactMetricCard(s, "Cost", formatMoney(totalCost), "", cardWidth),
-			)
-			rows = append(rows, projectsKPI)
-		} else {
-			cardWidth := max((width-8)/2, 18)
-			row1 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Projects", formatInt(int64(len(items))), "", cardWidth),
-				compactMetricCard(s, "Sessions", formatInt(totalSessions), "", cardWidth),
-			)
-			row2 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Messages", formatInt(totalMessages), "", cardWidth),
-				compactMetricCard(s, "Cost", formatMoney(totalCost), "", cardWidth),
-			)
-			rows = append(rows, row1, row2)
-		}
-	}
-
-	// Leader section (top 3 by cost) - reusable helper
-	if len(items) >= 2 {
-		totalCost := 0.0
-		for _, item := range items {
-			totalCost += item.Cost
-		}
-		leaders := make([]LeaderEntry, min(3, len(items)))
-		for i := 0; i < len(leaders); i++ {
-			leaders[i] = LeaderEntry{Name: items[i].ProjectName, Value: items[i].Cost}
-		}
-		leaderSection := renderLeaderSection(s, width, leaders, totalCost, "#%d", formatMoney)
-		if leaderSection != "" {
-			rows = append(rows, "", leaderSection)
-		}
-	}
-
-	rows = append(rows, "")
-
-	// Width thresholds for progressive column drop
-	showTokens := width >= 100
-	showShare := width >= 120
-	showAvgSession := width >= 130
-
-	// Calculate dynamic widths
-	nameWidth := max(width-31, 16)
-	if showTokens && !showShare && !showAvgSession {
-		nameWidth = max(width-42, 16)
-	} else if showTokens && showShare && !showAvgSession {
-		nameWidth = max(width-64, 16)
-	} else if showTokens && showShare && showAvgSession {
-		nameWidth = max(width-72, 16)
-	} else if showShare {
-		nameWidth = max(width-53, 16)
-	}
-
-	// Build header based on available columns
-	headerParts := []string{padRight("PROJECT", nameWidth), padLeft("SESS", 7), padLeft("MSG", 7)}
-	if showTokens {
-		headerParts = append(headerParts, padLeft("TOK", 7))
-	}
-	headerParts = append(headerParts, padLeft("COST", 10))
-	if showShare {
-		headerParts = append(headerParts, padLeft("SHARE", 12))
-	}
-	if showAvgSession {
-		headerParts = append(headerParts, padLeft("AVG/S", 8))
-	}
-	rows = append(rows, s.TableHeader.Render(strings.Join(headerParts, " ")))
-
+func renderProjects(s styles, width, height int, items []stats.ProjectEntry, total int, state tableViewState) []string {
+	var totalSessions, totalMessages int64
+	totalCost := 0.0
 	costSeen := map[stats.CostStatus]bool{}
-	limit := min(len(items), max(height-len(rows)-4, 5))
-	if len(items) == 0 {
-		message := "No project activity found."
-		if state.filter != "" {
-			message = "No projects match the current filter."
-		}
-		rows = append(rows, s.Muted.Render(message))
-	} else {
-		totalCost := 0.0
-		for _, item := range items {
-			totalCost += item.Cost
-		}
+	for _, item := range items {
+		totalSessions += item.Sessions
+		totalMessages += item.Messages
+		totalCost += item.Cost
+		costSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
+	}
 
-		start, end := tableWindow(len(items), state.cursor, limit)
-		for i := start; i < end; i++ {
-			item := items[i]
-			totalTokens := item.Tokens.Input + item.Tokens.Output + item.Tokens.Reasoning + item.Tokens.Cache.Read + item.Tokens.Cache.Write
-			avgPerSession := 0.0
-			if item.Sessions > 0 {
-				avgPerSession = item.Cost / float64(item.Sessions)
+	cols := fitColumns([]tableColumn[stats.ProjectEntry]{
+		{title: "PROJECT", cell: func(p stats.ProjectEntry) string { return oneLine(p.ProjectName) }},
+		{title: "SESS", width: 7, right: true, cell: func(p stats.ProjectEntry) string { return fitInt(p.Sessions, 7) }},
+		{title: "MSG", width: 7, right: true, cell: func(p stats.ProjectEntry) string { return fitInt(p.Messages, 7) }},
+		{title: "TOK", width: 7, right: true, from: 70, cell: func(p stats.ProjectEntry) string {
+			return formatCompactInt(totalTokenStats(p.Tokens))
+		}},
+		{title: "COST", width: 10, right: true, cell: func(p stats.ProjectEntry) string {
+			return formatMoneyProv(s, p.Cost, p.CostStatus, p.CostProvenance, true)
+		}},
+		{title: "SHARE", width: 12, right: true, from: 96, cell: func(p stats.ProjectEntry) string {
+			return progressBarWithPercent(s, p.Cost, totalCost, 12)
+		}},
+		{title: "AVG/S", width: 9, right: true, from: 110, cell: func(p stats.ProjectEntry) string {
+			avg := 0.0
+			if p.Sessions > 0 {
+				avg = p.Cost / float64(p.Sessions)
 			}
+			return formatMoneyProv(s, avg, p.CostStatus, p.CostProvenance, true)
+		}},
+	}, width)
 
-			lineParts := []string{
-				padRight(truncateWithEllipsis(item.ProjectName, nameWidth), nameWidth),
-				padLeft(formatInt(item.Sessions), 7),
-				padLeft(formatInt(item.Messages), 7),
-			}
-			if showTokens {
-				lineParts = append(lineParts, padLeft(formatCompactInt(totalTokens), 7))
-			}
-			lineParts = append(lineParts, padLeft(formatMoneyProv(s, item.Cost, item.CostStatus, item.CostProvenance, true), 10))
-			costSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
-			if showShare {
-				shareBar := progressBarWithPercent(s, item.Cost, totalCost, 12)
-				lineParts = append(lineParts, padLeft(shareBar, 12))
-			}
-			if showAvgSession {
-				lineParts = append(lineParts, padLeft(formatMoneyProv(s, avgPerSession, item.CostStatus, item.CostProvenance, true), 8))
-			}
-
-			line := strings.Join(lineParts, " ")
-			if i == state.cursor {
-				rows = append(rows, s.TableRowActive.Render("> "+line))
-				continue
-			}
-			rows = append(rows, s.TableRow.Render("  "+line))
+	tab := tableTab{
+		title:    "Projects",
+		subtitle: "activity and cost per project",
+		header:   renderTableHeader(s, cols),
+		count:    len(items),
+		rows: func(limit int) []string {
+			return renderTableRows(s, cols, items, state.cursor, limit)
+		},
+		empty:       "No project activity found.",
+		legend:      provenanceLegendFor(s, width, costSeen),
+		filterMode:  state.filterMode,
+		filterDraft: state.filterDraft,
+	}
+	if state.filter != "" {
+		tab.empty = "No projects match the current filter."
+	}
+	if len(items) > 0 {
+		tab.kpis = []kpi{
+			{"Projects", formatInt(int64(len(items)))},
+			{"Sessions", formatInt(totalSessions)},
+			{"Messages", formatInt(totalMessages)},
+			{"Cost", formatMoney(totalCost)},
 		}
 	}
-	if legend := provenanceLegendFor(s, width, costSeen); legend != "" {
-		rows = append(rows, legend)
-	}
-	rows = appendTableStatus(rows, s, state, len(items), total, "projects")
-	return strings.TrimRight(joinLines(rows...), "\n")
+	budget, _, _ := tableRowsBudget(width, height, tab)
+	tab.status = tableStatus(state, len(items), total, budget, "projects")
+	return renderTableTab(s, width, height, tab)
 }
 
-func renderSessions(s styles, width, height int, list stats.SessionList, state sessionsViewState) string {
-	rows := []string{
-		s.PanelTitle.Render("Sessions"),
-		s.Muted.Render("Dense browse flow with filter, sort, cost share, and Enter drill-down."),
+func renderSessions(s styles, width, height int, list stats.SessionList, state sessionsViewState) []string {
+	// Cost headlines cover the sessions whose cost is known; one unknown
+	// session must not drag the average toward zero.
+	pageCost, maxCost := 0.0, 0.0
+	var avgStatus, maxCostStatus stats.CostStatus
+	var maxCostProvenance *stats.CostProvenance
+	var pageMessages int64
+	known := 0
+	costSeen := map[stats.CostStatus]bool{}
+	for _, item := range list.Sessions {
+		pageMessages += item.MessageCount
+		status := resolveCostStatus(item.CostStatus, item.CostProvenance)
+		costSeen[status] = true
+		if status == stats.CostMissing {
+			continue
+		}
+		known++
+		pageCost += item.Cost
+		avgStatus = mergeCostStatus(avgStatus, status)
+		if known == 1 || item.Cost > maxCost {
+			maxCost, maxCostStatus, maxCostProvenance = item.Cost, item.CostStatus, item.CostProvenance
+		}
+	}
+	pageAvg, pageMax := "Unknown", "Unknown"
+	if known > 0 {
+		pageAvg = plainCostProv(pageCost/float64(known), avgStatus, nil)
+		pageMax = plainCostProv(maxCost, maxCostStatus, maxCostProvenance)
 	}
 
-	// KPI cards row (scoped to current page)
+	// The page is ordered by start time (newest/oldest), so that is the time
+	// shown; local clock, because this is a live monitor.
+	timeLayout, timeWidth := "01-02 15:04", 11
+	if width >= 100 {
+		timeLayout, timeWidth = "2006-01-02 15:04", 16
+	}
+	cols := fitColumns([]tableColumn[stats.SessionEntry]{
+		{title: "TITLE", cell: func(e stats.SessionEntry) string {
+			if title := strings.TrimSpace(oneLine(e.Title)); title != "" {
+				return title
+			}
+			return "(untitled)"
+		}},
+		{title: "PROJECT", width: 16, from: 64, cell: func(e stats.SessionEntry) string { return oneLine(e.ProjectName) }},
+		{title: "STARTED", width: timeWidth, cell: func(e stats.SessionEntry) string {
+			started := e.TimeCreated
+			if started.IsZero() {
+				started = e.TimeUpdated
+			}
+			if started.IsZero() {
+				return "-"
+			}
+			return started.Local().Format(timeLayout)
+		}},
+		{title: "MSG", width: 6, right: true, cell: func(e stats.SessionEntry) string { return fitInt(e.MessageCount, 6) }},
+		{title: "COST", width: 10, right: true, cell: func(e stats.SessionEntry) string {
+			return formatMoneyProv(s, e.Cost, e.CostStatus, e.CostProvenance, true)
+		}},
+		{title: "SHARE", width: 12, right: true, from: 110, cell: func(e stats.SessionEntry) string {
+			return progressBarWithPercent(s, e.Cost, pageCost, 12)
+		}},
+	}, width)
+
+	tab := tableTab{
+		title:    "Sessions",
+		subtitle: "one page at a time; cost share is within the page",
+		header:   renderTableHeader(s, cols),
+		count:    len(list.Sessions),
+		rows: func(limit int) []string {
+			return renderTableRows(s, cols, list.Sessions, state.cursor, limit)
+		},
+		empty:       "No sessions in this range.",
+		legend:      provenanceLegendFor(s, width, costSeen),
+		filterMode:  state.filterMode,
+		filterDraft: state.filterDraft,
+	}
+	if state.filter != "" {
+		tab.empty = "No sessions match the current filter."
+	}
 	if len(list.Sessions) > 0 {
-		totalCost := 0.0
-		maxCost := 0.0
-		maxCostStatus := stats.CostStatus("")
-		var maxCostProvenance *stats.CostProvenance
-		totalMessages := int64(0)
-		for i, item := range list.Sessions {
-			totalCost += item.Cost
-			totalMessages += item.MessageCount
-			if i == 0 || item.Cost > maxCost {
-				maxCost = item.Cost
-				maxCostStatus = item.CostStatus
-				maxCostProvenance = item.CostProvenance
-			}
-		}
-		avgCost := totalCost / float64(len(list.Sessions))
-		avgCostDisplay := formatMoneyProv(s, avgCost, list.CostStatus, list.CostProvenance, false)
-		maxCostDisplay := formatMoneyProv(s, maxCost, maxCostStatus, maxCostProvenance, false)
-		if width >= 80 {
-			cardWidth := max((width-8)/4, 18)
-			sessionsKPI := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Sessions", formatInt(int64(len(list.Sessions))), "", cardWidth),
-				compactMetricCard(s, "Avg $/sess", avgCostDisplay, "", cardWidth),
-				compactMetricCard(s, "Messages", formatInt(totalMessages), "", cardWidth),
-				compactMetricCard(s, "Max Cost", maxCostDisplay, "", cardWidth),
-			)
-			rows = append(rows, sessionsKPI, "")
-		} else {
-			cardWidth := max((width-8)/2, 18)
-			row1 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Sessions", formatInt(int64(len(list.Sessions))), "", cardWidth),
-				compactMetricCard(s, "Avg $/sess", avgCostDisplay, "", cardWidth),
-			)
-			row2 := lipgloss.JoinHorizontal(lipgloss.Top,
-				compactMetricCard(s, "Messages", formatInt(totalMessages), "", cardWidth),
-				compactMetricCard(s, "Max Cost", maxCostDisplay, "", cardWidth),
-			)
-			rows = append(rows, row1, row2, "")
-		}
-	} else {
-		rows = append(rows, "")
-	}
-
-	// Width threshold for share column
-	showCostShare := width >= 110
-
-	// Calculate dynamic widths
-	titleWidth := max(width-45, 16)
-	if showCostShare {
-		titleWidth = max(width-67, 16)
-	}
-
-	// Build header based on available columns
-	headerParts := []string{padRight("TITLE", titleWidth), padRight("PROJECT", 12), padRight("UPDATED", 12), padLeft("MSG", 5), padLeft("COST", 10)}
-	if showCostShare {
-		headerParts = append(headerParts, padLeft("SHARE", 12))
-	}
-	rows = append(rows, s.TableHeader.Render(strings.Join(headerParts, " ")))
-
-	sessionCostSeen := map[stats.CostStatus]bool{}
-	if len(list.Sessions) == 0 {
-		message := "No sessions match the current view."
-		if state.filter == "" {
-			message = "No sessions on this page."
-		}
-		rows = append(rows, s.Muted.Render(message))
-	} else {
-		limit := min(len(list.Sessions), max(height-6, 5))
-
-		// Calculate page total for share percentage
-		pageTotalCost := 0.0
-		for _, item := range list.Sessions[:limit] {
-			pageTotalCost += item.Cost
-		}
-
-		for i, item := range list.Sessions[:limit] {
-			lineParts := []string{
-				padRight(truncateWithEllipsis(item.Title, titleWidth), titleWidth),
-				padRight(truncateWithEllipsis(item.ProjectName, 12), 12),
-				padRight(item.TimeUpdated.Format("2006-01-02"), 12),
-				padLeft(formatInt(item.MessageCount), 5),
-				padLeft(formatMoneyProv(s, item.Cost, item.CostStatus, item.CostProvenance, true), 10),
-			}
-			sessionCostSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
-			if showCostShare {
-				shareBar := progressBarWithPercent(s, item.Cost, pageTotalCost, 12)
-				lineParts = append(lineParts, padLeft(shareBar, 12))
-			}
-
-			line := strings.Join(lineParts, " ")
-			if i == state.cursor {
-				rows = append(rows, s.TableRowActive.Render("> "+line))
-				continue
-			}
-			rows = append(rows, s.TableRow.Render("  "+line))
+		tab.kpis = []kpi{
+			{"Sessions", formatInt(list.Total)},
+			{"Page msgs", formatInt(pageMessages)},
+			{"Page avg", pageAvg},
+			{"Page max", pageMax},
 		}
 	}
 
-	if legend := provenanceLegendFor(s, width, sessionCostSeen); legend != "" {
-		rows = append(rows, legend)
-	}
-
-	status := fmt.Sprintf("Page %d/%d • showing %d of %d sessions • sort:%s", max(list.Page, 1), totalSessionPages(list), len(list.Sessions), list.Total, renderSessionSortLabel(state.sort))
+	budget, _, _ := tableRowsBudget(width, height, tab)
+	status := fmt.Sprintf("page %d/%d • %d of %d sessions • sort: %s", max(list.Page, 1), totalSessionPages(list), len(list.Sessions), list.Total, renderSessionSortLabel(state.sort))
 	if state.filter != "" {
-		status += " • filter:" + state.filter
+		status += " • filter: " + state.filter
+	}
+	if note := windowNote(len(list.Sessions), state.cursor, budget); note != "" {
+		status += " • " + note
 	}
 	if state.loading {
 		status += " • refreshing"
 	}
-	if state.filterMode {
-		rows = append(rows, "", s.FilterPrompt.Render("/ "+state.filterDraft+"_"))
-	}
-	rows = append(rows, "", s.Muted.Render(status))
-	return strings.TrimRight(joinLines(rows...), "\n")
-}
-
-func appendTableStatus(rows []string, s styles, state tableViewState, visible, total int, noun string) []string {
-	status := fmt.Sprintf("showing %d of %d %s • sort:%s", visible, total, noun, state.sortLabel)
-	if state.filter != "" {
-		status += " • filter:" + state.filter
-	}
-	if state.loading {
-		status += " • refreshing"
-	}
-	if state.filterMode {
-		rows = append(rows, "", s.FilterPrompt.Render("/ "+state.filterDraft+"_"))
-	}
-	rows = append(rows, "", s.Muted.Render(status))
-	return rows
-}
-
-func tableWindow(total, cursor, limit int) (int, int) {
-	if total <= 0 || limit <= 0 || total <= limit {
-		return 0, total
-	}
-	start := clamp(cursor-(limit/2), 0, max(total-limit, 0))
-	end := min(start+limit, total)
-	return start, end
+	tab.status = status
+	return renderTableTab(s, width, height, tab)
 }
 
 func renderSessionSortLabel(mode stats.SessionSortMode) string {

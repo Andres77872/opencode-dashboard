@@ -1,5 +1,5 @@
 /* Vael top bar — per-route title/subtitle, mobile nav toggle, data freshness,
-   database sync and refresh. Fixed flex item (the page body scrolls). */
+   database sync, refresh and the analytics assistant's launcher. Fixed flex item (the page body scrolls). */
 import { useEffect } from 'react'
 import { useLocation } from 'react-router-dom'
 import { routeMeta } from './nav-items'
@@ -8,6 +8,7 @@ import { CacheSyncControl } from './cache-sync'
 import { useDashboardContext } from './dashboard-context'
 import { useSidebar } from './sidebar-context'
 import { formatRelativeTime } from '../../lib/format'
+import { ASSISTANT_LAUNCHER_SLOT_ID } from '../../lib/assistant-launcher'
 
 export function TopBar() {
   const { title, sub } = routeMeta(useLocation().pathname)
@@ -63,6 +64,9 @@ export function TopBar() {
         </span>
         <CacheSyncControl />
         <IconButton name="refresh" label="Refresh data" onClick={requestRefresh} spinning={isRefreshing} />
+        {/* The analytics assistant renders its launcher here once it has
+            loaded; until then the slot is empty and takes no space. */}
+        <span id={ASSISTANT_LAUNCHER_SLOT_ID} className="analytics-assistant-launcher-slot" />
       </div>
     </header>
   )

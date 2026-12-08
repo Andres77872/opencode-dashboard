@@ -5,12 +5,14 @@ import {
   ASSISTANT_PREFERENCES_KEY,
   clampAssistantPosition,
   clampAssistantSize,
+  clampDockedWidth,
   defaultAssistantPosition,
   parseAssistantPreferences,
   readAssistantPreferences,
   resizeAssistantFrame,
   writeAssistantPreferences,
   type AssistantFrame,
+  type AssistantPreferences,
   type AssistantStorage,
 } from './assistant-position.ts'
 
@@ -47,10 +49,13 @@ test('preferences parser accepts only the supported UI fields', () => {
   }))
 
   assert.deepEqual(parsed, {
-    open: true,
-    minimized: true,
+    // A panel stored as minimized by an earlier version comes back closed.
+    open: false,
+    mode: null,
     position: { x: 42, y: 84 },
     size: null,
+    dockedWidth: null,
+    sessionId: null,
     privacyAcceptedVersion: null,
   })
   assert.equal('messages' in parsed, false)
@@ -59,16 +64,20 @@ test('preferences parser accepts only the supported UI fields', () => {
 test('corrupt or non-finite preferences fall back safely', () => {
   assert.deepEqual(parseAssistantPreferences('{broken'), {
     open: false,
-    minimized: false,
+    mode: null,
     position: null,
     size: null,
+    dockedWidth: null,
+    sessionId: null,
     privacyAcceptedVersion: null,
   })
   assert.deepEqual(parseAssistantPreferences('{"open":true,"position":{"x":1,"y":null}}'), {
     open: true,
-    minimized: false,
+    mode: null,
     position: null,
     size: null,
+    dockedWidth: null,
+    sessionId: null,
     privacyAcceptedVersion: null,
   })
 })
@@ -82,11 +91,13 @@ test('storage round-trip contains UI preferences and no conversation content', (
     },
   }
 
-  const preferences = {
+  const preferences: AssistantPreferences = {
     open: true,
-    minimized: false,
+    mode: 'docked',
     position: { x: 123, y: 234 },
     size: { width: 520, height: 700 },
+    dockedWidth: 460,
+    sessionId: 'cs_0123456789abcdef0123456789abcdef',
     privacyAcceptedVersion: 'analytics-assistant-v1',
   }
   writeAssistantPreferences(preferences, storage)
@@ -104,16 +115,20 @@ test('storage failures are non-fatal', () => {
 
   assert.doesNotThrow(() => writeAssistantPreferences({
     open: false,
-    minimized: false,
+    mode: null,
     position: null,
     size: null,
+    dockedWidth: null,
+    sessionId: null,
     privacyAcceptedVersion: null,
   }, storage))
   assert.deepEqual(readAssistantPreferences(storage), {
     open: false,
-    minimized: false,
+    mode: null,
     position: null,
     size: null,
+    dockedWidth: null,
+    sessionId: null,
     privacyAcceptedVersion: null,
   })
 })
@@ -221,4 +236,40 @@ test('growing stops at the viewport gap and honours visual viewport offsets', ()
     resizeAssistantFrame('nw', FRAME, { x: -9999, y: -9999 }, { ...WIDE, left: 100, top: 50 }),
     { position: { x: 112, y: 62 }, size: { width: 820 - 112, height: 920 - 62 } },
   )
+})
+
+test('display mode and the restored conversation id are validated on read', () => {
+  assert.equal(parseAssistantPreferences('{"mode":"docked"}').mode, 'docked')
+  assert.equal(parseAssistantPreferences('{"mode":"floating"}').mode, 'floating')
+  assert.equal(parseAssistantPreferences('{"mode":"fullscreen"}').mode, null)
+
+  const id = 'cs_0123456789abcdef0123456789abcdef'
+  assert.equal(parseAssistantPreferences(JSON.stringify({ sessionId: id })).sessionId, id)
+  // Anything that is not an id the chat store issues is dropped, so a tampered
+  // value can never be spliced into a request path.
+  assert.equal(parseAssistantPreferences('{"sessionId":"../../etc/passwd"}').sessionId, null)
+  assert.equal(parseAssistantPreferences('{"sessionId":"cs_XYZ"}').sessionId, null)
+  assert.equal(parseAssistantPreferences('{"sessionId":42}').sessionId, null)
+
+  assert.equal(parseAssistantPreferences('{"dockedWidth":480}').dockedWidth, 480)
+  assert.equal(parseAssistantPreferences('{"dockedWidth":-1}').dockedWidth, null)
+  assert.equal(parseAssistantPreferences('{"dockedWidth":"wide"}').dockedWidth, null)
+})
+
+test('an open panel survives, a minimized one from an earlier version does not', () => {
+  assert.equal(parseAssistantPreferences('{"open":true}').open, true)
+  assert.equal(parseAssistantPreferences('{"open":true,"minimized":false}').open, true)
+  assert.equal(parseAssistantPreferences('{"open":true,"minimized":true}').open, false)
+})
+
+test('docked width stays readable and leaves the page its share of the row', () => {
+  // Plenty of room: the requested width is kept.
+  assert.equal(clampDockedWidth(480, 1920), 480)
+  // Never below the readable minimum, never above the hard maximum.
+  assert.equal(clampDockedWidth(120, 1920), 340)
+  assert.equal(clampDockedWidth(5000, 2560), 720)
+  // The page keeps its reserved share: 1280 - 792 leaves 488 for the panel.
+  assert.equal(clampDockedWidth(640, 1280, 792), 488)
+  // With no room at all the minimum still wins, so the panel stays usable.
+  assert.equal(clampDockedWidth(400, 800, 792), 340)
 })

@@ -1,9 +1,11 @@
 package tui
 
 import (
-	"math"
 	"strings"
 	"testing"
+	"time"
+
+	lipgloss "charm.land/lipgloss/v2"
 
 	"opencode-dashboard/internal/stats"
 )
@@ -95,95 +97,6 @@ func TestFormatMoney(t *testing.T) {
 	}
 }
 
-func TestFormatTokens(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    stats.TokenStats
-		expected string
-	}{
-		{
-			name:     "zero tokens",
-			input:    stats.TokenStats{},
-			expected: "0 in • 0 out • 0 reason",
-		},
-		{
-			name: "simple tokens",
-			input: stats.TokenStats{
-				Input:     1000,
-				Output:    500,
-				Reasoning: 200,
-			},
-			expected: "1,000 in • 500 out • 200 reason",
-		},
-		{
-			name: "large tokens",
-			input: stats.TokenStats{
-				Input:     1234567,
-				Output:    987654,
-				Reasoning: 111111,
-			},
-			expected: "1,234,567 in • 987,654 out • 111,111 reason",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := formatTokens(tt.input)
-			if result != tt.expected {
-				t.Errorf("formatTokens() = %q, want %q", result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestRequestedProcessingModeLabel(t *testing.T) {
-	tests := []struct {
-		name        string
-		mode        stats.ProcessingMode
-		serviceTier string
-		want        string
-	}{
-		{name: "normalized fast", mode: stats.ProcessingModeFast, want: "Fast requested"},
-		{name: "raw priority", serviceTier: "priority", want: "Fast requested"},
-		{name: "raw default", serviceTier: "default", want: "Standard requested"},
-		{name: "flex", serviceTier: "flex", want: "Flex requested"},
-		{name: "missing", want: "Tier unknown"},
-		{name: "normalized value wins", mode: stats.ProcessingModeStandard, serviceTier: "priority", want: "Standard requested"},
-		{name: "explicit unknown wins", mode: stats.ProcessingModeUnknown, serviceTier: "priority", want: "Tier unknown"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := requestedProcessingModeLabel(tt.mode, tt.serviceTier); got != tt.want {
-				t.Fatalf("requestedProcessingModeLabel(%q, %q) = %q, want %q", tt.mode, tt.serviceTier, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRequestedProcessingModePricingUsesOfficialUSDTiers(t *testing.T) {
-	tests := []struct {
-		mode      stats.ProcessingMode
-		wantLabel string
-		wantRates string
-	}{
-		{mode: stats.ProcessingModeFast, wantLabel: "Priority API estimate", wantRates: "Priority API rates"},
-		{mode: stats.ProcessingModeFlex, wantLabel: "Flex API estimate", wantRates: "Flex API rates"},
-		{mode: stats.ProcessingModeStandard, wantLabel: "Standard API estimate", wantRates: "Standard API rates"},
-		{mode: stats.ProcessingModeUnknown, wantLabel: "Standard API estimate", wantRates: "Tier unknown stays unknown → Standard API fallback"},
-	}
-
-	for _, tt := range tests {
-		if got := requestedProcessingModePricingLabel(tt.mode, ""); got != tt.wantLabel {
-			t.Fatalf("requestedProcessingModePricingLabel(%q) = %q, want %q", tt.mode, got, tt.wantLabel)
-		}
-		disclosure := requestedProcessingModePricingDisclosure(tt.mode, "")
-		if !strings.Contains(disclosure, tt.wantRates) || !strings.Contains(disclosure, "not server-confirmed") || !strings.Contains(disclosure, "not actual billed spend") {
-			t.Fatalf("requestedProcessingModePricingDisclosure(%q) = %q", tt.mode, disclosure)
-		}
-	}
-}
-
 func TestTotalTokenStatsIncludesEveryDisjointBucket(t *testing.T) {
 	tokens := stats.TokenStats{
 		Input:     100,
@@ -246,8 +159,11 @@ func TestTruncateWithEllipsis(t *testing.T) {
 		{name: "width zero", input: "hello", width: 0, expected: ""},
 		{name: "negative width", input: "hello", width: -5, expected: ""},
 		{name: "unicode chars", input: "héllo wörld", width: 8, expected: "héllo w…"},
-		{name: "emoji fits", input: "hello 🌍", width: 8, expected: "hello 🌍"},             // 7 runes, fits in 8
-		{name: "emoji truncated", input: "hello 🌍 world", width: 8, expected: "hello 🌍…"}, // 9 runes, truncates
+		{name: "emoji fits", input: "hello 🌍", width: 8, expected: "hello 🌍"},
+		// Width is measured in terminal cells: the emoji is two cells wide, so
+		// it no longer fits beside the ellipsis.
+		{name: "emoji truncated", input: "hello 🌍 world", width: 8, expected: "hello …"},
+		{name: "wide runes", input: "日本語のプロジェクト", width: 7, expected: "日本語…"},
 	}
 
 	for _, tt := range tests {
@@ -362,144 +278,51 @@ func TestProgressBarWithPercent(t *testing.T) {
 	}
 }
 
-func TestCalculateMessageMix(t *testing.T) {
-	tests := []struct {
-		name          string
-		messages      []stats.SessionMessage
-		wantUser      float64
-		wantAssistant float64
-		wantSystem    float64
-	}{
-		{name: "empty list", messages: []stats.SessionMessage{}, wantUser: 0, wantAssistant: 0, wantSystem: 0},
-		{name: "all user", messages: []stats.SessionMessage{
-			{Role: "user"},
-			{Role: "user"},
-			{Role: "user"},
-		}, wantUser: 100, wantAssistant: 0, wantSystem: 0},
-		{name: "all assistant", messages: []stats.SessionMessage{
-			{Role: "assistant"},
-			{Role: "assistant"},
-		}, wantUser: 0, wantAssistant: 100, wantSystem: 0},
-		{name: "all system", messages: []stats.SessionMessage{
-			{Role: "system"},
-		}, wantUser: 0, wantAssistant: 0, wantSystem: 100},
-		{name: "mixed roles", messages: []stats.SessionMessage{
-			{Role: "user"},
-			{Role: "assistant"},
-			{Role: "assistant"},
-			{Role: "system"},
-		}, wantUser: 25, wantAssistant: 50, wantSystem: 25},
-		{name: "percentages sum to 100", messages: []stats.SessionMessage{
-			{Role: "user"},
-			{Role: "user"},
-			{Role: "assistant"},
-			{Role: "assistant"},
-			{Role: "assistant"},
-			{Role: "system"},
-		}, wantUser: 33.33, wantAssistant: 50, wantSystem: 16.67},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			userPct, assistantPct, systemPct := calculateMessageMix(tt.messages)
-			// Allow small floating point tolerance
-			tolerance := 0.1
-			if math.Abs(userPct-tt.wantUser) > tolerance {
-				t.Errorf("userPct = %.2f, want %.2f", userPct, tt.wantUser)
-			}
-			if math.Abs(assistantPct-tt.wantAssistant) > tolerance {
-				t.Errorf("assistantPct = %.2f, want %.2f", assistantPct, tt.wantAssistant)
-			}
-			if math.Abs(systemPct-tt.wantSystem) > tolerance {
-				t.Errorf("systemPct = %.2f, want %.2f", systemPct, tt.wantSystem)
-			}
-			// Verify percentages sum to 100 (or 0 for empty)
-			if len(tt.messages) > 0 {
-				sum := userPct + assistantPct + systemPct
-				if math.Abs(sum-100) > tolerance {
-					t.Errorf("percentages sum = %.2f, want 100", sum)
-				}
-			}
-		})
-	}
-}
-
-func TestFindPeakRow(t *testing.T) {
-	tests := []struct {
-		name       string
-		messages   []stats.SessionMessage
-		wantIdx    int
-		wantTokens int64
-	}{
-		{name: "empty list", messages: []stats.SessionMessage{}, wantIdx: -1, wantTokens: 0},
-		{name: "all nil tokens", messages: []stats.SessionMessage{
-			{Role: "user"},
-			{Role: "assistant"},
-		}, wantIdx: -1, wantTokens: 0},
-		{name: "single message with tokens", messages: []stats.SessionMessage{
-			{Role: "user", Tokens: &stats.TokenStats{Input: 100, Output: 50}},
-		}, wantIdx: 0, wantTokens: 150},
-		{name: "multiple messages", messages: []stats.SessionMessage{
-			{Role: "user", Tokens: &stats.TokenStats{Input: 100, Output: 50}},
-			{Role: "assistant", Tokens: &stats.TokenStats{Input: 500, Output: 300, Reasoning: 200}},
-			{Role: "user", Tokens: &stats.TokenStats{Input: 200, Output: 100}},
-		}, wantIdx: 1, wantTokens: 1000},
-		{name: "tie-breaking (first wins)", messages: []stats.SessionMessage{
-			{Role: "user", Tokens: &stats.TokenStats{Input: 100, Output: 100}},
-			{Role: "assistant", Tokens: &stats.TokenStats{Input: 100, Output: 100}},
-		}, wantIdx: 0, wantTokens: 200},
-		{name: "cache tokens included", messages: []stats.SessionMessage{
-			{Role: "user", Tokens: &stats.TokenStats{Input: 100, Output: 50, Cache: stats.CacheStats{Read: 20, Write: 10}}},
-			{Role: "assistant", Tokens: &stats.TokenStats{Input: 200, Output: 100}},
-		}, wantIdx: 1, wantTokens: 300},
-		{name: "mixed nil and valid", messages: []stats.SessionMessage{
-			{Role: "user"},
-			{Role: "assistant", Tokens: &stats.TokenStats{Input: 500, Output: 300}},
-			{Role: "user"},
-		}, wantIdx: 1, wantTokens: 800},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			peakIdx, peakTokens := findPeakRow(tt.messages)
-			if peakIdx != tt.wantIdx {
-				t.Errorf("peakIdx = %d, want %d", peakIdx, tt.wantIdx)
-			}
-			if peakTokens != tt.wantTokens {
-				t.Errorf("peakTokens = %d, want %d", peakTokens, tt.wantTokens)
-			}
-		})
-	}
-}
-
-func TestRenderStatusBadge(t *testing.T) {
+func TestToolHealthMatchesTheWeb(t *testing.T) {
 	s := newStyles()
 	tests := []struct {
-		name          string
-		successRate   float64
-		shouldContain string
+		name                string
+		successes, failures int64
+		health              toolHealth
+		rate, badge         string
 	}{
-		{name: "negative rate (no data, neutral)", successRate: -1, shouldContain: "--"},
-		{name: "zero rate (<80%, warning)", successRate: 0, shouldContain: "WARN"},
-		{name: "below 80 (warning)", successRate: 79.9, shouldContain: "WARN"},
-		{name: "at 80 (neutral)", successRate: 80, shouldContain: "--"},
-		{name: "between 80-95 (neutral)", successRate: 90, shouldContain: "--"},
-		{name: "at 95 (neutral, not >95)", successRate: 95, shouldContain: "--"},
-		{name: "above 95 (success/OK)", successRate: 96, shouldContain: "OK"},
-		{name: "at 100 (success/OK)", successRate: 100, shouldContain: "OK"},
+		{"nothing finished", 0, 0, toolNoResults, "--", "--"},
+		{"clean", 40, 0, toolClean, "100%", "OK"},
+		{"a few errors", 99, 1, toolSomeErrors, "99%", "WARN"},
+		{"just under the high bar", 91, 9, toolSomeErrors, "91%", "WARN"},
+		{"at the high bar", 90, 10, toolHighErrors, "90%", "HIGH"},
+		{"too few runs to call it high", 2, 2, toolSomeErrors, "50%", "WARN"},
+		{"enough runs", 3, 2, toolHighErrors, "60%", "HIGH"},
+		{"everything failed", 0, 7, toolHighErrors, "0%", "HIGH"},
+		{"fractional", 2, 1, toolSomeErrors, "66.7%", "WARN"},
+		{"never rounded up to 100%", 99_999, 1, toolSomeErrors, "99.9%", "WARN"},
+		{"never rounded down to 0%", 1, 99_999, toolHighErrors, "<0.1%", "HIGH"},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := renderStatusBadge(s, tt.successRate)
-			if !strings.Contains(result, tt.shouldContain) {
-				t.Errorf("renderStatusBadge() = %q, should contain %q", result, tt.shouldContain)
+			if got := toolHealthOf(tt.successes, tt.failures); got != tt.health {
+				t.Errorf("health = %v, want %v", got, tt.health)
 			}
-			// Verify ANSI color codes are present (styled output)
-			if !strings.Contains(result, "\x1b[") {
-				t.Errorf("renderStatusBadge() should contain ANSI codes for styled output, got %q", result)
+			if got := formatToolRate(tt.successes, tt.failures); got != tt.rate {
+				t.Errorf("rate = %q, want %q", got, tt.rate)
+			}
+			if got := plain(renderToolRate(s, tt.successes, tt.failures)); got != tt.rate {
+				t.Errorf("rendered rate = %q, want %q", got, tt.rate)
+			}
+			if got := plain(renderToolStatus(s, tt.successes, tt.failures)); got != tt.badge {
+				t.Errorf("badge = %q, want %q", got, tt.badge)
 			}
 		})
+	}
+
+	// The rate carries the health colour, so it still signals trouble on
+	// terminals too narrow for the STATUS column.
+	clean, some, high := renderToolRate(s, 10, 0), renderToolRate(s, 99, 1), renderToolRate(s, 1, 9)
+	if clean != "100%" {
+		t.Errorf("a clean rate should be unstyled, got %q", clean)
+	}
+	if some != s.Warn.Render("99%") || high != s.Danger.Render("10%") {
+		t.Errorf("rates are not toned by health: %q %q", some, high)
 	}
 }
 
@@ -540,5 +363,120 @@ func TestCompactMetricCard(t *testing.T) {
 				t.Errorf("compactMetricCard() should contain ANSI codes, got %q", result)
 			}
 		})
+	}
+}
+
+func TestMetricCardsKeepOneHeightHoweverLongTheirText(t *testing.T) {
+	s := newStyles()
+	long := "1,234,567 in • 987,654 out • 111,111 reason • and then some more"
+	for _, width := range []int{18, 22, 28, 40} {
+		short := metricCard(s, "Sessions", "12", "today", width)
+		wordy := metricCard(s, "A very long card title indeed", "2,531,721,276,000", long, width)
+		if lipgloss.Height(short) != 5 || lipgloss.Height(wordy) != 5 {
+			t.Errorf("width %d: card heights %d and %d, want 5 and 5", width, lipgloss.Height(short), lipgloss.Height(wordy))
+		}
+		if lipgloss.Width(wordy) != width {
+			t.Errorf("width %d: card rendered %d columns wide", width, lipgloss.Width(wordy))
+		}
+	}
+	for _, width := range []int{20, 24, 31, 60} {
+		card := compactMetricCard(s, "Avg $/msg with a long label", "$1,234,567.89", long, width)
+		if lipgloss.Height(card) != 3 {
+			t.Errorf("width %d: compact card is %d rows, want 3", width, lipgloss.Height(card))
+		}
+		if lipgloss.Width(card) != width {
+			t.Errorf("width %d: compact card rendered %d columns wide", width, lipgloss.Width(card))
+		}
+	}
+}
+
+func TestFormatTokensCompact(t *testing.T) {
+	tokens := stats.TokenStats{Input: 1_234_567, Output: 900_000, Reasoning: 100_000, Cache: stats.CacheStats{Read: 40_000, Write: 2_000}}
+	if got, want := formatTokensCompact(tokens), "1.2m in • 1m out • 42k cache"; got != want {
+		t.Errorf("formatTokensCompact() = %q, want %q", got, want)
+	}
+}
+
+func TestRelativeTimeMatchesTheWebWording(t *testing.T) {
+	now := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		ago  time.Duration
+		want string
+	}{
+		{0, "just now"},
+		{9 * time.Second, "just now"},
+		{10 * time.Second, "10s ago"},
+		{59 * time.Second, "59s ago"},
+		{60 * time.Second, "1m ago"},
+		{44 * time.Minute, "44m ago"},
+		{3 * time.Hour, "3h ago"},
+		{50 * time.Hour, "2d ago"},
+		{-5 * time.Second, "just now"}, // clock skew never reads as the future
+	}
+	for _, tt := range tests {
+		if got := relativeTime(now.Add(-tt.ago), now); got != tt.want {
+			t.Errorf("relativeTime(%s ago) = %q, want %q", tt.ago, got, tt.want)
+		}
+	}
+	if got := loadedLabel(time.Time{}, true, now); got != "never" {
+		t.Errorf("loadedLabel(zero) = %q, want never", got)
+	}
+}
+
+func TestMergeCostStatus(t *testing.T) {
+	est, rep := stats.CostEstimatedAPIEquivalent, stats.CostReported
+	tests := []struct{ a, b, want stats.CostStatus }{
+		{est, est, est},
+		{est, "", est},
+		{"", rep, rep},
+		{est, rep, stats.CostMixed},
+		{"", "", ""},
+	}
+	for _, tt := range tests {
+		if got := mergeCostStatus(tt.a, tt.b); got != tt.want {
+			t.Errorf("mergeCostStatus(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
+func TestProvenanceLegendIsOneLineAndOnlyForMarkedCosts(t *testing.T) {
+	s := newStyles()
+	if got := renderProvenanceLegend(s, 100, stats.CostReported, stats.CostComputed, ""); got != "" {
+		t.Errorf("plain costs need no legend, got %q", plain(got))
+	}
+	legend := renderProvenanceLegend(s, 100, stats.CostEstimatedAPIEquivalent, stats.CostMixed, stats.CostMissing)
+	if lipgloss.Height(legend) != 1 {
+		t.Errorf("legend is %d rows", lipgloss.Height(legend))
+	}
+	assertContains(t, plain(legend), "~ estimate, not billed spend", "● mixed", "? unknown")
+	if narrow := renderProvenanceLegend(s, 24, stats.CostEstimatedAPIEquivalent, stats.CostMixed, stats.CostMissing); lipgloss.Width(narrow) > 24 {
+		t.Errorf("legend is %d columns wide in a 24-column view", lipgloss.Width(narrow))
+	}
+}
+
+func TestEstimatedCostsCarryTheTildeMarker(t *testing.T) {
+	s := newStyles()
+	tests := []struct {
+		status stats.CostStatus
+		dense  bool
+		want   string
+	}{
+		{stats.CostEstimatedAPIEquivalent, true, "~$12.50"},
+		{stats.CostApproximate, false, "~$12.50"},
+		{stats.CostReported, true, "$12.50"},
+		{stats.CostComputed, true, "$12.50"},
+		{stats.CostMixed, true, "$12.50"},
+		{stats.CostMissing, true, "?"},
+		{stats.CostMissing, false, "Unknown"},
+	}
+	for _, tt := range tests {
+		if got := plain(formatMoneyProv(s, 12.5, tt.status, nil, tt.dense)); got != tt.want {
+			t.Errorf("formatMoneyProv(%q, dense=%v) = %q, want %q", tt.status, tt.dense, got, tt.want)
+		}
+	}
+	// The provenance record is consulted when the flat status is absent.
+	prov := &stats.CostProvenance{Status: stats.CostEstimatedAPIEquivalent}
+	if got := plainCostProv(3, "", prov); got != "~$3.00" {
+		t.Errorf("plainCostProv with provenance = %q, want ~$3.00", got)
 	}
 }

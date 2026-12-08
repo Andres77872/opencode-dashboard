@@ -71,7 +71,8 @@ There are two suites, both next to the code they cover:
   files explicitly in `package.json`, so add yours there.
 - **Components** — `*.component.test.tsx`, run on Vitest with Testing Library
   in jsdom. Use these for behavior that only exists once something renders:
-  a form's validation and submit flow, what a refresh re-fetches.
+  a form's validation and submit flow, what a refresh re-fetches, where focus
+  lands after a dialog closes, how the assistant panel reacts to a stream.
 
 Prefer the first kind. Logic that can be a pure function in `src/lib` should be
 one, and tested there.
@@ -106,7 +107,7 @@ src/
 │   ├── config/          # Config surface, including the pricing-alias editor
 │   ├── quotas/          # Provider quota cards
 │   ├── source/          # Source picker and availability notices
-│   └── assistant/       # Floating analytics assistant (web-only)
+│   └── assistant/       # Analytics assistant panel: docked, floating, or a phone sheet (web-only)
 ├── lib/                 # API client, hooks, and pure logic (all tested here)
 ├── styles/tokens/       # CSS custom properties: colors, typography, spacing, effects
 └── types/api.ts         # Response types mirroring the Go API

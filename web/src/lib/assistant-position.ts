@@ -24,12 +24,23 @@ export interface AssistantFrame {
 /** Which edge or corner a resize gesture grabbed. */
 export type AssistantResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 
+/** Where the open panel lives: beside the page, or floating above it. */
+export type AssistantMode = 'docked' | 'floating'
+
 export interface AssistantPreferences {
   open: boolean
-  minimized: boolean
+  /** null follows the viewport: docked where there is room, floating otherwise. */
+  mode: AssistantMode | null
   position: AssistantPosition | null
   /** null means "use the stylesheet default"; a number pair overrides it. */
   size: AssistantSize | null
+  /** Width of the docked panel; null means the stylesheet default. */
+  dockedWidth: number | null
+  /**
+   * The saved conversation that was open, so a reload returns to it. Only the
+   * opaque id is kept here — the conversation itself stays on the server.
+   */
+  sessionId: string | null
   privacyAcceptedVersion: string | null
   privacyAcceptedConsentToken?: string | null
 }
@@ -47,13 +58,26 @@ export const ASSISTANT_PREFERENCES_KEY = 'ocd:assistant-ui:v2'
 // panel can never be dragged down to something unusable.
 export const ASSISTANT_MIN_SIZE: AssistantSize = { width: 320, height: 360 }
 
+// Docked, the panel shares the row with the page. Narrower than the minimum a
+// table in an answer stops being readable; the page keeps at least
+// ASSISTANT_DOCK_PAGE_MIN so docking never squeezes the dashboard into a strip.
+export const ASSISTANT_DOCK_MIN_WIDTH = 340
+export const ASSISTANT_DOCK_MAX_WIDTH = 720
+export const ASSISTANT_DOCK_DEFAULT_WIDTH = 420
+export const ASSISTANT_DOCK_PAGE_MIN = 560
+
 export const DEFAULT_ASSISTANT_PREFERENCES: AssistantPreferences = {
   open: false,
-  minimized: false,
+  mode: null,
   position: null,
   size: null,
+  dockedWidth: null,
+  sessionId: null,
   privacyAcceptedVersion: null,
 }
+
+// "cs_" + 32 lowercase hex characters: the only shape the chat store issues.
+const SESSION_ID_PATTERN = /^cs_[0-9a-f]{32}$/
 
 function finiteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -156,6 +180,20 @@ export function resizeAssistantFrame(
   }
 }
 
+/**
+ * Keeps the docked panel between its readable minimum and what the viewport can
+ * give up while the page beside it (and the navigation rail, when shown) stays
+ * usable. `reserved` is the width the rest of the shell needs.
+ */
+export function clampDockedWidth(
+  width: number,
+  viewportWidth: number,
+  reserved = ASSISTANT_DOCK_PAGE_MIN,
+): number {
+  const room = Math.min(ASSISTANT_DOCK_MAX_WIDTH, viewportWidth - reserved)
+  return Math.round(clamp(ASSISTANT_DOCK_MIN_WIDTH, width, room))
+}
+
 export function parseAssistantPreferences(raw: string | null): AssistantPreferences {
   if (!raw) return { ...DEFAULT_ASSISTANT_PREFERENCES }
 
@@ -183,10 +221,16 @@ export function parseAssistantPreferences(raw: string | null): AssistantPreferen
     : null
 
   return {
-    open: value.open === true,
-    minimized: value.minimized === true,
+    // Earlier versions had a third, minimized state. It read as "put away", so
+    // a panel stored that way comes back closed rather than open.
+    open: value.open === true && value.minimized !== true,
+    mode: value.mode === 'docked' || value.mode === 'floating' ? value.mode : null,
     position,
     size,
+    dockedWidth: finiteNumber(value.dockedWidth) && value.dockedWidth > 0 ? value.dockedWidth : null,
+    sessionId: typeof value.sessionId === 'string' && SESSION_ID_PATTERN.test(value.sessionId)
+      ? value.sessionId
+      : null,
     privacyAcceptedVersion: typeof value.privacyAcceptedVersion === 'string'
       ? value.privacyAcceptedVersion.slice(0, 64)
       : null,

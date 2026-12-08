@@ -57,8 +57,14 @@ type AssistantChatStore interface {
 	ListSessions(context.Context, int) ([]chatstore.Session, error)
 	GetSession(context.Context, string) (*chatstore.SessionDetail, error)
 	DeleteSession(context.Context, string) (bool, error)
+	DeleteAllSessions(context.Context) (int64, error)
+	RenameSession(ctx context.Context, id, title string) (string, error)
 	SessionExists(context.Context, string) (bool, error)
 }
+
+// maxAssistantSessionPatchBytes bounds a rename request. A title is at most
+// chatstore.MaxTitleLength runes, so anything near this size is not a rename.
+const maxAssistantSessionPatchBytes = 4 << 10
 
 func (h *Handlers) AssistantStatus(w http.ResponseWriter, r *http.Request) {
 	if rejectNonlocalAssistantOrigin(w, r) {
@@ -320,6 +326,81 @@ func (h *Handlers) AssistantSessionDelete(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// AssistantSessionUpdate renames one saved conversation. The title is the only
+// editable field: everything else in a session is the record of what was asked
+// and answered.
+func (h *Handlers) AssistantSessionUpdate(w http.ResponseWriter, r *http.Request) {
+	if rejectNonlocalAssistantOrigin(w, r) {
+		return
+	}
+	if h.chatlog == nil {
+		writeAssistantError(w, http.StatusServiceUnavailable, "assistant chat persistence is unavailable")
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeAssistantError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAssistantSessionPatchBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var input struct {
+		Title *string `json:"title"`
+	}
+	if err := decoder.Decode(&input); err != nil {
+		writeAssistantError(w, http.StatusBadRequest, "assistant session update must be valid JSON")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeAssistantError(w, http.StatusBadRequest, "assistant session update must contain one JSON object")
+		return
+	}
+	if input.Title == nil {
+		writeAssistantError(w, http.StatusBadRequest, "title is required")
+		return
+	}
+	id := r.PathValue("id")
+	title, err := h.chatlog.RenameSession(r.Context(), id, *input.Title)
+	switch {
+	case errors.Is(err, chatstore.ErrInvalidTitle):
+		writeAssistantError(w, http.StatusBadRequest, "title cannot be empty")
+		return
+	case errors.Is(err, chatstore.ErrSessionNotFound):
+		writeAssistantError(w, http.StatusNotFound, "assistant chat session not found")
+		return
+	case err != nil:
+		h.logger.Error("assistant chat session rename failed", "error", err)
+		writeAssistantError(w, http.StatusInternalServerError, "assistant chat session rename failed")
+		return
+	}
+	writeJSONNoStore(w, http.StatusOK, struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}{ID: id, Title: title})
+}
+
+// AssistantSessionsClear deletes every saved conversation at once. It is the
+// only way to remove history beyond the listing's most recent entries.
+func (h *Handlers) AssistantSessionsClear(w http.ResponseWriter, r *http.Request) {
+	if rejectNonlocalAssistantOrigin(w, r) {
+		return
+	}
+	if h.chatlog == nil {
+		writeAssistantError(w, http.StatusServiceUnavailable, "assistant chat persistence is unavailable")
+		return
+	}
+	deleted, err := h.chatlog.DeleteAllSessions(r.Context())
+	if err != nil {
+		h.logger.Error("assistant chat sessions clear failed", "error", err)
+		writeAssistantError(w, http.StatusInternalServerError, "assistant chat sessions could not be cleared")
+		return
+	}
+	writeJSONNoStore(w, http.StatusOK, struct {
+		Deleted int64 `json:"deleted"`
+	}{Deleted: deleted})
 }
 
 // AssistantChatStream runs the same bounded report loop as AssistantChat while

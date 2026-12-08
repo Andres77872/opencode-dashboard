@@ -1,22 +1,37 @@
-// Package tui provides the Bubble Tea terminal dashboard for opencode-dashboard.
+// Package tui is the terminal dashboard: a lean monitoring view over the same
+// data layer the web API serves. It reads usage through source.Registry and
+// provider quotas through the service behind GET /api/v1/quotas; it has no
+// data path of its own. Drill-downs and audit views live in the web dashboard.
 package tui
 
 import (
+	"context"
+
 	tea "charm.land/bubbletea/v2"
 
+	"opencode-dashboard/internal/quota"
 	"opencode-dashboard/internal/source"
 )
 
-// Options describe shell metadata shown by the terminal dashboard.
-type Options struct {
-	Version string
+// QuotaProvider reports provider subscription quotas. *quota.Service — the
+// service that answers GET /api/v1/quotas — satisfies it, so the TUI and the
+// web dashboard always show the same quota state.
+type QuotaProvider interface {
+	Quotas(ctx context.Context) quota.Response
 }
 
-// Run starts the Bubble Tea dashboard program against the given source registry.
-// The active source is chosen at runtime (starting from the registry's startup ID)
-// and can be switched live via the source picker.
+type Options struct {
+	Version string
+	// Quotas feeds the Quotas tab and the Overview quota strip. Nil leaves
+	// both reporting that quotas are unavailable.
+	Quotas QuotaProvider
+}
+
 func Run(reg *source.Registry, opts Options) error {
-	p := tea.NewProgram(newModel(reg, reg.StartupID(), opts))
-	_, err := p.Run()
+	// Bubble Tea v2 drives rendering through its cell-based "cursed renderer",
+	// which redraws only the cells that changed each frame. That keeps the alt
+	// screen flicker-free and avoids the frame-smearing of naive full redraws.
+	program := tea.NewProgram(newModel(reg, reg.StartupID(), opts))
+	_, err := program.Run()
 	return err
 }

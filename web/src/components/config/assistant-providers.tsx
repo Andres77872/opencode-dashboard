@@ -9,7 +9,7 @@
 */
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Notice, Skeleton, TextField } from '../vael'
+import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Icon, Notice, Skeleton, TextField } from '../vael'
 import type { NoticeTone } from '../vael'
 import { DashboardContext } from '../layout/dashboard-context'
 import { AssistantModelPicker } from './assistant-model-picker'
@@ -174,6 +174,12 @@ export function AssistantProviders() {
     })
   }
 
+  const choiceFor = (provider: AssistantProvider): ModelChoice => ({
+    activeModelId: selection?.provider_id === provider.id ? selection.model_id : null,
+    selecting: busy.has('selection'),
+    onUse: (modelId) => select(provider.id, modelId),
+  })
+
   if (!data) {
     return (
       <Card title="Assistant providers" subtitle="The model that answers the analytics assistant, and where it is served from.">
@@ -237,6 +243,11 @@ export function AssistantProviders() {
               {!selectedProvider.available && <Badge tone="warning" dot>Provider unavailable</Badge>}
             </div>
           )}
+          {!selection?.provider_id && anySelectable && (
+            <Notice tone="info" title="The assistant is off">
+              Choose a model above, or select any model listed under a provider below, to turn it on.
+            </Notice>
+          )}
           {selection?.provider_id && !selectedModel && (
             <Notice tone="warning" title="The selected model is no longer available">
               {selection.model_id} is not in any provider’s catalog. Choose another model to use the assistant.
@@ -248,7 +259,7 @@ export function AssistantProviders() {
 
       <Card
         title="Providers"
-        subtitle="Built-in providers use credentials already on this machine. Custom providers are OpenAI-compatible endpoints you add."
+        subtitle="Built-in providers use credentials already on this machine. Custom providers are OpenAI-compatible endpoints you add. Select a listed model to make it the assistant’s."
         action={(
           <Button
             size="sm"
@@ -270,12 +281,12 @@ export function AssistantProviders() {
           {builtIn.length > 0 && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 12 }}>
               {builtIn.map((provider) => (
-                <BuiltInProviderCard key={provider.id} provider={provider} busy={busy} run={run} feedback={feedback[provider.id]} />
+                <BuiltInProviderCard key={provider.id} provider={provider} busy={busy} run={run} feedback={feedback[provider.id]} choice={choiceFor(provider)} />
               ))}
             </div>
           )}
           {custom.map((provider) => (
-            <CustomProviderCard key={provider.id} provider={provider} busy={busy} run={run} feedback={feedback[provider.id]} />
+            <CustomProviderCard key={provider.id} provider={provider} busy={busy} run={run} feedback={feedback[provider.id]} choice={choiceFor(provider)} />
           ))}
         </div>
       </Card>
@@ -333,30 +344,62 @@ function ProviderHeading({ provider, action }: { provider: AssistantProvider; ac
   )
 }
 
-function ModelList({ provider, onPick }: { provider: AssistantProvider; onPick?: (modelId: string) => void }) {
+/** What a provider card needs to offer its models as the assistant's model. */
+interface ModelChoice {
+  /** The active model id when this provider is the selected one, otherwise null. */
+  activeModelId: string | null
+  /** A selection change is in flight; the chips wait for it. */
+  selecting: boolean
+  onUse: (modelId: string) => void
+}
+
+function ModelList({ provider, choice, onPick }: { provider: AssistantProvider; choice: ModelChoice; onPick?: (modelId: string) => void }) {
   const [showAll, setShowAll] = useState(false)
   if (provider.models.length === 0) return null
   const visible = showAll ? provider.models : provider.models.slice(0, MODEL_PREVIEW_COUNT)
   const hidden = provider.models.length - visible.length
-  const chipStyle = (selectable: boolean) => ({
+  const chipStyle = (selectable: boolean, active = false) => ({
     display: 'inline-flex',
     alignItems: 'center',
+    gap: 5,
     maxWidth: '100%',
     padding: '3px 8px',
-    border: '1px solid var(--border-default)',
+    border: `1px solid ${active ? 'var(--border-accent)' : 'var(--border-default)'}`,
     borderRadius: 'var(--radius-pill)',
-    background: 'var(--ink-800)',
-    color: selectable ? 'var(--fg-secondary)' : 'var(--warning)',
+    background: active ? 'var(--accent-soft)' : 'var(--ink-800)',
+    color: active ? 'var(--blue-300)' : selectable ? 'var(--fg-secondary)' : 'var(--warning)',
     font: '500 11.5px/1.4 var(--font-mono)',
     overflowWrap: 'anywhere' as const,
+    textAlign: 'left' as const,
   })
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-      {visible.map((model) =>
-        !model.selectable && onPick ? (
+      {visible.map((model) => {
+        if (model.selectable) {
+          // A usable model is a button: choosing it here saves the trip back
+          // to the picker at the top of the page after adding a provider.
+          const active = choice.activeModelId === model.id
+          return (
+            <button
+              key={model.id}
+              type="button"
+              className="vael-model-chip"
+              aria-pressed={active}
+              disabled={choice.selecting && !active}
+              onClick={active ? undefined : () => choice.onUse(model.id)}
+              title={active ? 'The assistant uses this model' : 'Use this model for the assistant'}
+              style={{ ...chipStyle(true, active), cursor: active ? 'default' : choice.selecting ? 'progress' : 'pointer' }}
+            >
+              {active && <Icon name="check" size={12} />}
+              {describeModel(model)}
+            </button>
+          )
+        }
+        return onPick ? (
           <button
             key={model.id}
             type="button"
+            className="vael-model-chip"
             onClick={() => onPick(model.id)}
             title="This model reports no context window. Select it to enter one."
             style={{ ...chipStyle(false), cursor: 'pointer' }}
@@ -364,9 +407,9 @@ function ModelList({ provider, onPick }: { provider: AssistantProvider; onPick?:
             {describeModel(model)}
           </button>
         ) : (
-          <span key={model.id} style={chipStyle(model.selectable)}>{describeModel(model)}</span>
-        ),
-      )}
+          <span key={model.id} style={chipStyle(false)}>{describeModel(model)}</span>
+        )
+      })}
       {(hidden > 0 || showAll) && provider.models.length > MODEL_PREVIEW_COUNT && (
         <Button size="sm" variant="ghost" onClick={() => setShowAll((value) => !value)}>
           {showAll ? 'Show fewer' : `Show ${formatInteger(hidden)} more`}
@@ -378,7 +421,7 @@ function ModelList({ provider, onPick }: { provider: AssistantProvider; onPick?:
 
 /* ---------- built-in providers ---------- */
 
-function BuiltInProviderCard({ provider, busy, run, feedback }: { provider: AssistantProvider; busy: ReadonlySet<string>; run: RunAction; feedback: Feedback | undefined }) {
+function BuiltInProviderCard({ provider, busy, run, feedback, choice }: { provider: AssistantProvider; busy: ReadonlySet<string>; run: RunAction; feedback: Feedback | undefined; choice: ModelChoice }) {
   const refreshKey = `${provider.id}:refresh`
   return (
     <ProviderPanel label={provider.name}>
@@ -392,7 +435,7 @@ function BuiltInProviderCard({ provider, busy, run, feedback }: { provider: Assi
           )}
         </div>
       )}
-      <ModelList provider={provider} />
+      <ModelList provider={provider} choice={choice} />
       <FeedbackNotice feedback={feedback} />
       <div>
         <Button
@@ -492,7 +535,7 @@ function InsecureAcknowledgement({ checked, onChange, error }: { checked: boolea
   )
 }
 
-function CustomProviderCard({ provider, busy, run, feedback }: { provider: AssistantProvider; busy: ReadonlySet<string>; run: RunAction; feedback: Feedback | undefined }) {
+function CustomProviderCard({ provider, busy, run, feedback, choice }: { provider: AssistantProvider; busy: ReadonlySet<string>; run: RunAction; feedback: Feedback | undefined; choice: ModelChoice }) {
   const savedURL = provider.base_url ?? ''
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(provider.name)
@@ -667,6 +710,7 @@ function CustomProviderCard({ provider, busy, run, feedback }: { provider: Assis
         ) : (
           <ModelList
             provider={provider}
+            choice={choice}
             onPick={(id) => {
               setManualModel(id)
               contextRef.current?.querySelector('input')?.focus()

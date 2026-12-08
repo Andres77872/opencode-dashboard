@@ -1,5 +1,5 @@
 /* Vael Tabs — inline underline tabs (ported from the screens2 detail pattern). */
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 
 export interface TabItem<V extends string> {
@@ -19,6 +19,19 @@ export interface TabsProps<V extends string> {
 /** Underline tabs with optional mono count badges, for switching detail sections; arrow keys move between tabs. @category Navigation */
 export function Tabs<V extends string>({ tabs, value, onChange, ariaLabel }: TabsProps<V>) {
   const listRef = useRef<HTMLDivElement>(null)
+
+  // On a narrow screen the strip scrolls sideways, and a tab selected by a link
+  // or the keyboard can sit outside it. Only the strip moves: scrollIntoView
+  // would also scroll the page to wherever the tabs happen to be.
+  useEffect(() => {
+    const list = listRef.current
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    if (!list || !tab) return
+    const bounds = list.getBoundingClientRect()
+    const rect = tab.getBoundingClientRect()
+    if (rect.left < bounds.left) list.scrollLeft -= bounds.left - rect.left + 8
+    else if (rect.right > bounds.right) list.scrollLeft += rect.right - bounds.right + 8
+  }, [value])
 
   // Roving tabindex: the list is one tab stop and the arrows walk it, which is
   // what a tablist is expected to do.

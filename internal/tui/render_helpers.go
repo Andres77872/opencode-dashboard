@@ -122,30 +122,6 @@ func avgTokenTotal(a *stats.AvgTokenStats) float64 {
 	return a.Input + a.Output + a.Reasoning + a.CacheRead + a.CacheWrite
 }
 
-// provenanceNote returns a human sentence describing the cost provenance, mirroring
-// the web's formatCostProvenance (used in detail overlays where there is room).
-func provenanceNote(flat stats.CostStatus, prov *stats.CostProvenance) string {
-	switch resolveCostStatus(flat, prov) {
-	case stats.CostReported:
-		return "reported cost"
-	case stats.CostComputed:
-		if prov != nil && prov.PricingSnapshotID != "" {
-			return "computed from pricing snapshot " + prov.PricingSnapshotID
-		}
-		return "computed cost"
-	case stats.CostApproximate:
-		return "approximate cost"
-	case stats.CostEstimatedAPIEquivalent:
-		return "estimated API-equivalent USD cost; not actual billed spend"
-	case stats.CostMixed:
-		return "mixed cost provenance"
-	case stats.CostMissing:
-		return "cost unavailable"
-	default:
-		return ""
-	}
-}
-
 // isPlainCost reports whether a status needs no marker/legend (reported/computed/unset).
 func isPlainCost(status stats.CostStatus) bool {
 	switch status {
@@ -156,12 +132,9 @@ func isPlainCost(status stats.CostStatus) bool {
 	}
 }
 
-// renderProvenanceLegend renders a one-line legend describing any non-plain cost
-// markers visible in the view. Suppressed on narrow terminals.
+// renderProvenanceLegend renders the one-line legend for whichever non-plain
+// cost markers are visible in the view; it returns "" when every cost is plain.
 func renderProvenanceLegend(s styles, width int, statuses ...stats.CostStatus) string {
-	if width < 70 {
-		return ""
-	}
 	var approx, mixed, missing bool
 	for _, st := range statuses {
 		switch st {
@@ -175,7 +148,7 @@ func renderProvenanceLegend(s styles, width int, statuses ...stats.CostStatus) s
 	}
 	parts := make([]string, 0, 3)
 	if approx {
-		parts = append(parts, s.CostApprox.Render("~")+s.Muted.Render(" approx/est"))
+		parts = append(parts, s.CostApprox.Render("~")+s.Muted.Render(" estimate, not billed spend"))
 	}
 	if mixed {
 		parts = append(parts, s.CostMixed.Render("●")+s.Muted.Render(" mixed"))
@@ -186,73 +159,24 @@ func renderProvenanceLegend(s styles, width int, statuses ...stats.CostStatus) s
 	if len(parts) == 0 {
 		return ""
 	}
-	return s.Muted.Render("cost ") + strings.Join(parts, s.Muted.Render(" · "))
+	return clipLine(s.Muted.Render("cost: ")+strings.Join(parts, s.Muted.Render(" · ")), width)
 }
 
-func formatTokens(tokens stats.TokenStats) string {
-	return fmt.Sprintf("%s in • %s out • %s reason", formatInt(tokens.Input), formatInt(tokens.Output), formatInt(tokens.Reasoning))
+// formatTokensCompact is the one-line token split shown under a token total.
+func formatTokensCompact(tokens stats.TokenStats) string {
+	return fmt.Sprintf("%s in • %s out • %s cache", formatCompactInt(tokens.Input), formatCompactInt(tokens.Output+tokens.Reasoning), formatCompactInt(tokens.Cache.Read+tokens.Cache.Write))
 }
 
-// resolveRequestedProcessingMode normalizes the locally requested Codex tier
-// without implying the actual processing outcome.
-func resolveRequestedProcessingMode(mode stats.ProcessingMode, serviceTier string) stats.ProcessingMode {
-	normalize := func(value string) stats.ProcessingMode {
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "fast", "priority":
-			return stats.ProcessingModeFast
-		case "standard", "default":
-			return stats.ProcessingModeStandard
-		case "flex":
-			return stats.ProcessingModeFlex
-		case "unknown":
-			return stats.ProcessingModeUnknown
-		default:
-			return ""
-		}
-	}
-	if normalized := normalize(string(mode)); normalized != "" {
-		return normalized
-	}
-	if normalized := normalize(serviceTier); normalized != "" {
-		return normalized
-	}
-	return stats.ProcessingModeUnknown
-}
-
-func requestedProcessingModeLabel(mode stats.ProcessingMode, serviceTier string) string {
-	switch resolveRequestedProcessingMode(mode, serviceTier) {
-	case stats.ProcessingModeFast:
-		return "Fast requested"
-	case stats.ProcessingModeStandard:
-		return "Standard requested"
-	case stats.ProcessingModeFlex:
-		return "Flex requested"
+// mergeCostStatus is the provenance of a value derived from two costs (a
+// day-over-day delta): alike statuses carry over, different ones are mixed.
+func mergeCostStatus(a, b stats.CostStatus) stats.CostStatus {
+	switch {
+	case a == b || b == "":
+		return a
+	case a == "":
+		return b
 	default:
-		return "Tier unknown"
-	}
-}
-
-func requestedProcessingModePricingLabel(mode stats.ProcessingMode, serviceTier string) string {
-	switch resolveRequestedProcessingMode(mode, serviceTier) {
-	case stats.ProcessingModeFast:
-		return "Priority API estimate"
-	case stats.ProcessingModeFlex:
-		return "Flex API estimate"
-	default:
-		return "Standard API estimate"
-	}
-}
-
-func requestedProcessingModePricingDisclosure(mode stats.ProcessingMode, serviceTier string) string {
-	switch resolveRequestedProcessingMode(mode, serviceTier) {
-	case stats.ProcessingModeFast:
-		return "Requested Fast → Priority API rates • not server-confirmed • not actual billed spend"
-	case stats.ProcessingModeFlex:
-		return "Requested Flex → Flex API rates • not server-confirmed • not actual billed spend"
-	case stats.ProcessingModeStandard:
-		return "Requested Standard → Standard API rates • not server-confirmed • not actual billed spend"
-	default:
-		return "Tier unknown stays unknown → Standard API fallback • not server-confirmed • not actual billed spend"
+		return stats.CostMixed
 	}
 }
 
@@ -270,18 +194,20 @@ func asciiBar(value, maxValue float64, width int) string {
 	return strings.Repeat("█", filled)
 }
 
+// truncateWithEllipsis shortens s to width display columns, ending in "…" when
+// it had to cut. It measures cells rather than runes, so wide (CJK) names and
+// styled text are cut at the right column.
 func truncateWithEllipsis(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= width {
+	if lipgloss.Width(s) <= width {
 		return s
 	}
 	if width == 1 {
 		return "…"
 	}
-	return string(runes[:width-1]) + "…"
+	return lipgloss.NewStyle().MaxWidth(width-1).Render(s) + "…"
 }
 
 func padRight(s string, width int) string {
@@ -306,24 +232,45 @@ func padLeft(s string, width int) string {
 	return strings.Repeat(" ", width-current) + s
 }
 
+// metricCard renders a three-row stat card. Each row is cut to the card's
+// interior so a long detail can never wrap and make one card taller than its
+// neighbours.
 func metricCard(s styles, title, value, detail string, width int) string {
+	inner := max(width-4, 1) // border + horizontal padding
 	content := []string{
-		s.MetricLabel.Render(title),
-		s.MetricValue.Render(value),
-		s.Muted.Render(detail),
+		s.MetricLabel.Render(truncateWithEllipsis(title, inner)),
+		s.MetricValue.Render(truncateWithEllipsis(value, inner)),
+		s.Muted.Render(truncateWithEllipsis(detail, inner)),
 	}
 	return s.MetricCard.Width(width).Render(joinLines(content...))
 }
 
-func loadedLabel(t time.Time, loaded bool) string {
+func loadedLabel(t time.Time, loaded bool, now time.Time) string {
 	if !loaded || t.IsZero() {
 		return "never"
 	}
-	d := time.Since(t).Round(time.Second)
-	if d < time.Second {
+	return relativeTime(t, now)
+}
+
+// relativeTime mirrors the web dashboard's formatRelativeTime so "updated"
+// labels read the same in both front ends.
+func relativeTime(t, now time.Time) string {
+	seconds := int(math.Round(now.Sub(t).Seconds()))
+	if seconds < 10 {
 		return "just now"
 	}
-	return d.String() + " ago"
+	if seconds < 60 {
+		return fmt.Sprintf("%ds ago", seconds)
+	}
+	minutes := int(math.Round(float64(seconds) / 60))
+	if minutes < 60 {
+		return fmt.Sprintf("%dm ago", minutes)
+	}
+	hours := int(math.Round(float64(minutes) / 60))
+	if hours < 24 {
+		return fmt.Sprintf("%dh ago", hours)
+	}
+	return fmt.Sprintf("%dd ago", int(math.Round(float64(hours)/24)))
 }
 
 func clamp(v, minV, maxV int) int {
@@ -381,137 +328,104 @@ func progressBarWithPercent(s styles, value, maxValue float64, width int) string
 	return bar + " " + s.Muted.Render(fmt.Sprintf("%3d%%", percent))
 }
 
-// calculateMessageMix counts messages by role and returns percentages (0-100).
-// Returns 0, 0, 0 for empty list.
-func calculateMessageMix(messages []stats.SessionMessage) (userPct, assistantPct, systemPct float64) {
-	if len(messages) == 0 {
-		return 0, 0, 0
+// Tool reliability follows the web dashboard (web/src/views/tools-view.tsx):
+// rates are taken over runs with a recorded result, succeeded or failed. A run
+// without one counts neither for nor against the tool.
+const (
+	toolMinRunsForRate = 5   // finished runs before an error rate means much
+	toolHighErrorRate  = 0.1 // failures over finished runs
+)
+
+type toolHealth int
+
+const (
+	toolNoResults  toolHealth = iota // nothing finished yet
+	toolClean                        // no failures
+	toolSomeErrors                   // failures, below the high-rate bar
+	toolHighErrors                   // a high share of finished runs failed
+)
+
+func toolHealthOf(successes, failures int64) toolHealth {
+	finished := successes + failures
+	switch {
+	case finished <= 0:
+		return toolNoResults
+	case failures <= 0:
+		return toolClean
+	case finished >= toolMinRunsForRate && float64(failures)/float64(finished) >= toolHighErrorRate:
+		return toolHighErrors
+	default:
+		return toolSomeErrors
 	}
-
-	var userCount, assistantCount, systemCount int
-	for _, msg := range messages {
-		switch msg.Role {
-		case "user":
-			userCount++
-		case "assistant":
-			assistantCount++
-		case "system":
-			systemCount++
-		}
-	}
-
-	total := float64(len(messages))
-	userPct = (float64(userCount) / total) * 100
-	assistantPct = (float64(assistantCount) / total) * 100
-	systemPct = (float64(systemCount) / total) * 100
-
-	return userPct, assistantPct, systemPct
 }
 
-// findPeakRow scans for message with highest token count and returns index and token sum.
-// Returns -1, 0 for empty list or messages with no token data.
-func findPeakRow(messages []stats.SessionMessage) (peakIdx int, peakTokens int64) {
-	if len(messages) == 0 {
-		return -1, 0
+// formatToolRate is successes over finished runs as a percentage, or "--"
+// when nothing has finished. It never rounds a tool with failures up to 100%.
+func formatToolRate(successes, failures int64) string {
+	finished := successes + failures
+	if finished <= 0 {
+		return "--"
 	}
-
-	peakIdx = -1
-	peakTokens = 0
-
-	for i, msg := range messages {
-		if msg.Tokens == nil {
-			continue
-		}
-		totalTokens := msg.Tokens.Input + msg.Tokens.Output + msg.Tokens.Reasoning + msg.Tokens.Cache.Read + msg.Tokens.Cache.Write
-		if totalTokens > peakTokens {
-			peakIdx = i
-			peakTokens = totalTokens
-		}
+	percent := float64(successes) / float64(finished) * 100
+	switch {
+	case percent >= 100:
+		return "100%"
+	case percent > 99.9:
+		return "99.9%"
+	case percent > 0 && percent < 0.1:
+		return "<0.1%"
+	case percent == math.Trunc(percent):
+		return fmt.Sprintf("%.0f%%", percent)
+	default:
+		return fmt.Sprintf("%.1f%%", percent)
 	}
-
-	return peakIdx, peakTokens
 }
 
-// renderStatusBadge returns a styled status badge based on success rate.
-// Thresholds per spec:
-//   - >95%: "OK" (Success style)
-//   - ≥80% and ≤95%: "--" (Muted style, neutral)
-//   - <80%: "WARN" (Info style, warning)
-//   - no data (successRate < 0 or invocations=0): "--" (Muted style, neutral)
-func renderStatusBadge(s styles, successRate float64) string {
-	// No data case (passed as -1 from caller when invocations=0)
-	if successRate < 0 {
-		return s.Muted.Render("--")
+// renderToolRate colours the success rate by the tool's health.
+func renderToolRate(s styles, successes, failures int64) string {
+	text := formatToolRate(successes, failures)
+	switch toolHealthOf(successes, failures) {
+	case toolHighErrors:
+		return s.Danger.Render(text)
+	case toolSomeErrors:
+		return s.Warn.Render(text)
+	case toolNoResults:
+		return s.Muted.Render(text)
+	default:
+		return text
 	}
-	// Success: >95%
-	if successRate > 95 {
+}
+
+// renderToolStatus is the tool's health as a short badge.
+func renderToolStatus(s styles, successes, failures int64) string {
+	switch toolHealthOf(successes, failures) {
+	case toolClean:
 		return s.Success.Bold(true).Render("OK")
-	}
-	// Neutral: ≥80% and ≤95%
-	if successRate >= 80 {
+	case toolSomeErrors:
+		return s.Warn.Bold(true).Render("WARN")
+	case toolHighErrors:
+		return s.Danger.Bold(true).Render("HIGH")
+	default:
 		return s.Muted.Render("--")
 	}
-	// Warning: <80%
-	return s.Info.Bold(true).Render("WARN")
 }
 
-// LeaderEntry represents an item in a leader summary section.
-type LeaderEntry struct {
-	Name  string
-	Value float64 // Cost or invocations
-}
-
-// compactMetricCard renders a single-line horizontal stat card.
-// Format: "■ Title: VALUE  detail"
+// compactMetricCard renders a one-row stat card: "■ Title VALUE  detail".
 // Returns empty string if width < 20 (not enough room for meaningful display).
-// Truncates detail first, then value if content exceeds width.
+// The detail is dropped first, then the value is cut, so the card never wraps.
 func compactMetricCard(s styles, title, value, detail string, width int) string {
 	if width < 20 {
 		return ""
 	}
-	content := s.MetricLabel.Render("■ "+title) + " " + s.MetricValue.Render(value)
+	inner := width - 4 // border + horizontal padding
+	label := "■ " + title
+	valueRoom := max(inner-lipgloss.Width(label)-1, 1)
+	content := s.MetricLabel.Render(label) + " " + s.MetricValue.Render(truncateWithEllipsis(value, valueRoom))
 	if detail != "" {
-		remaining := width - lipgloss.Width(content) - 2
+		remaining := inner - lipgloss.Width(content) - 2
 		if remaining > 4 {
 			content += "  " + s.Muted.Render(truncateWithEllipsis(detail, remaining))
 		}
 	}
-	return s.MetricCard.Width(width).Render(content)
-}
-
-// renderLeaderSection renders a reusable leader summary section for top N items.
-// Used by Models (top 3 by cost), Tools (top 2 by invocations), Projects (top 3 by cost).
-// Returns formatted leader cards joined horizontally (or vertically on narrow width).
-func renderLeaderSection(s styles, width int, leaders []LeaderEntry, total float64, cardTitleFormat string, valueFormatter func(float64) string) string {
-	if len(leaders) < 2 {
-		return "" // No leader section for single item per spec
-	}
-
-	leaderCount := min(3, len(leaders))
-	cardWidth := max((width-4)/leaderCount, 22)
-	if width < 70 {
-		cardWidth = max(width-4, 20) // Single card width for stacked layout
-	}
-
-	leaderCards := make([]string, leaderCount)
-	for i := 0; i < leaderCount; i++ {
-		item := leaders[i]
-		name := truncateWithEllipsis(item.Name, max(cardWidth-6, 12))
-		leaderCards[i] = metricCard(s, fmt.Sprintf(cardTitleFormat, i+1), valueFormatter(item.Value),
-			fmt.Sprintf("%s\n%s", progressBarWithPercent(s, item.Value, max(total, 1), max(cardWidth-8, 10)), name), cardWidth)
-	}
-
-	if width >= 70 {
-		return lipgloss.JoinHorizontal(lipgloss.Top, leaderCards...)
-	}
-
-	// Stack vertically on narrow terminals
-	result := ""
-	for i, card := range leaderCards {
-		if i > 0 {
-			result += "\n"
-		}
-		result += card
-	}
-	return result
+	return s.MetricCard.Width(width).Render(clipLine(content, inner))
 }

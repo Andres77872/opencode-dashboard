@@ -12,6 +12,7 @@ import { formatContextLimit, providerModelValue } from './assistant-provider-for
 import type { AssistantProvider, AssistantProviderModel } from '../../types/assistant'
 
 const PANEL_WIDTH = 480
+const COMPACT_PANEL_WIDTH = 400
 
 interface PickerOption {
   key: string
@@ -30,9 +31,15 @@ export interface AssistantModelPickerProps {
   busy?: boolean
   /** Accessible name of the trigger. */
   label: string
+  /**
+   * A small inline trigger naming only the model, for places where the picker
+   * sits beside other controls (the assistant's composer) instead of filling a
+   * form row. The panel it opens is the same.
+   */
+  compact?: boolean
 }
 
-export function AssistantModelPicker({ providers, selection, onSelect, onClear, disabled, busy, label }: AssistantModelPickerProps) {
+export function AssistantModelPicker({ providers, selection, onSelect, onClear, disabled, busy, label, compact = false }: AssistantModelPickerProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -90,11 +97,15 @@ export function AssistantModelPicker({ providers, selection, onSelect, onClear, 
     </span>
   )
 
+  const compactTitle = !selection?.provider_id
+    ? label
+    : `${label}: ${selectedProvider?.name ?? selection.provider_id} · ${selection.model_id}`
+
   return (
     <Popover
       portal
-      block
-      width={PANEL_WIDTH}
+      block={!compact}
+      width={compact ? COMPACT_PANEL_WIDTH : PANEL_WIDTH}
       closeOnClick={false}
       onOpenChange={(open) => {
         if (!open) return
@@ -102,7 +113,27 @@ export function AssistantModelPicker({ providers, selection, onSelect, onClear, 
         setActiveIndex(Math.max(0, selectable.findIndex((option) => option.key === selectedKey)))
         requestAnimationFrame(() => searchRef.current?.focus())
       }}
-      trigger={(open, toggle) => (
+      trigger={(open, toggle) => compact ? (
+        <button
+          type="button"
+          className="analytics-assistant-model-trigger"
+          onClick={inert ? undefined : toggle}
+          disabled={disabled || totalSelectable === 0}
+          aria-label={compactTitle}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-busy={busy || undefined}
+          title={compactTitle}
+        >
+          <Icon name="cpu" size={12} />
+          <span>{selection?.model_id || (totalSelectable === 0 ? 'No model' : 'Choose a model')}</span>
+          <Icon
+            name={busy ? 'refresh' : 'chevron-down'}
+            size={12}
+            style={busy ? { animation: 'vael-spin 0.9s linear infinite' } : { transform: open ? 'rotate(180deg)' : 'none', transition: 'transform var(--dur-fast)' }}
+          />
+        </button>
+      ) : (
         <button
           type="button"
           onClick={inert ? undefined : toggle}

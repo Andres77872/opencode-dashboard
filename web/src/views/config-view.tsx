@@ -1,7 +1,7 @@
 /* Config — four sections behind one tab row: which sources feed the dashboard,
    the selected source's config file, its pricing aliases, and the assistant's
    providers. The active section lives in the URL hash, so each one is a link
-   (the assistant launcher opens /config#assistant-providers).
+   (the assistant links to /config#assistant-providers).
 
    A section is mounted the first time it is opened and then kept, hidden, when
    another is shown: its requests are not made until it is needed, and unsaved
@@ -31,28 +31,19 @@ import {
 } from '../lib/config-utils'
 import type { ConfigStats, SourceID } from '../types/api'
 import type { ConfigViewMode } from '../types/config'
-
-type ConfigSection = 'data-sources' | 'source-config' | 'pricing-aliases' | 'assistant-providers'
-
-const SECTION_LABELS: Record<ConfigSection, string> = {
-  'data-sources': 'Data sources',
-  'source-config': 'Source config',
-  'pricing-aliases': 'Pricing aliases',
-  'assistant-providers': 'Assistant providers',
-}
-const SECTION_ORDER = Object.keys(SECTION_LABELS) as ConfigSection[]
-const DEFAULT_SECTION: ConfigSection = 'data-sources'
-
-function sectionFromHash(hash: string): ConfigSection {
-  const value = hash.replace(/^#/, '')
-  return (SECTION_ORDER as string[]).includes(value) ? (value as ConfigSection) : DEFAULT_SECTION
-}
+import {
+  CONFIG_SECTION_LABELS as SECTION_LABELS,
+  CONFIG_SECTION_ORDER as SECTION_ORDER,
+  configPanelId,
+  configSectionFromHash,
+  type ConfigSection,
+} from '../lib/config-sections'
 
 export function ConfigView() {
   const { hash, search } = useLocation()
   const navigate = useNavigate()
   const { sources, sourceAvailable, selectedSourceId, selectedSourceInfo, sourceStateError } = useDashboardContext()
-  const active = sectionFromHash(hash)
+  const active = configSectionFromHash(hash)
   const tabsRef = useRef<HTMLDivElement>(null)
 
   // Sections already opened stay mounted. Adjusted during render (not in an
@@ -60,8 +51,10 @@ export function ConfigView() {
   const [visited, setVisited] = useState<ReadonlySet<ConfigSection>>(() => new Set([active]))
   if (!visited.has(active)) setVisited(new Set([...visited, active]))
 
-  // A link to a section from elsewhere on the page (the assistant launcher)
-  // can arrive while this view is scrolled: bring the tab row back into view.
+  // A link to a section from elsewhere on the page (the assistant's "Providers
+  // and models") can arrive while this view is scrolled: bring the tab row back
+  // into view. The panels carry ids that are not the hash (see configPanelId),
+  // so the browser's own fragment scroll has nothing to jump to.
   useEffect(() => {
     tabsRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
@@ -104,7 +97,7 @@ export function ConfigView() {
       </div>
       {SECTION_ORDER.map((section) =>
         visited.has(section) ? (
-          <div key={section} id={section} role="tabpanel" aria-label={SECTION_LABELS[section]} hidden={section !== active}>
+          <div key={section} id={configPanelId(section)} role="tabpanel" aria-label={SECTION_LABELS[section]} hidden={section !== active}>
             {panels[section]()}
           </div>
         ) : null,

@@ -477,57 +477,18 @@ func parsePeriodQuery(r *http.Request) (stats.PeriodQuery, *APIError) {
 	to := r.URL.Query().Get("to")
 	period := r.URL.Query().Get("period")
 
-	// If from is present, use explicit range mode
+	// If from is present, use explicit range mode. The range rule is shared
+	// with the TUI period picker; only the wording below is HTTP-specific.
 	if from != "" {
-		// Validate from format
-		fromTime, err := time.Parse("2006-01-02", from)
-		if err != nil {
+		pq, issue := stats.ValidatePeriodRange(from, to, time.Now())
+		if issue != stats.PeriodRangeValid {
 			return stats.PeriodQuery{}, &APIError{
 				Error:   http.StatusText(http.StatusBadRequest),
 				Code:    http.StatusBadRequest,
-				Message: "invalid from date: expected YYYY-MM-DD format",
+				Message: periodRangeMessage(issue),
 			}
 		}
-
-		// Reject future from date
-		if isFutureCalendarDate(fromTime) {
-			return stats.PeriodQuery{}, &APIError{
-				Error:   http.StatusText(http.StatusBadRequest),
-				Code:    http.StatusBadRequest,
-				Message: "from date cannot be in the future",
-			}
-		}
-
-		// Validate to format and constraints when present
-		if to != "" {
-			toTime, err := time.Parse("2006-01-02", to)
-			if err != nil {
-				return stats.PeriodQuery{}, &APIError{
-					Error:   http.StatusText(http.StatusBadRequest),
-					Code:    http.StatusBadRequest,
-					Message: "invalid to date: expected YYYY-MM-DD format",
-				}
-			}
-
-			// Reject future to date
-			if isFutureCalendarDate(toTime) {
-				return stats.PeriodQuery{}, &APIError{
-					Error:   http.StatusText(http.StatusBadRequest),
-					Code:    http.StatusBadRequest,
-					Message: "to date cannot be in the future",
-				}
-			}
-
-			if fromTime.After(toTime) {
-				return stats.PeriodQuery{}, &APIError{
-					Error:   http.StatusText(http.StatusBadRequest),
-					Code:    http.StatusBadRequest,
-					Message: "from date must be before or equal to to date",
-				}
-			}
-		}
-
-		return stats.PeriodQuery{From: from, To: to}, nil
+		return pq, nil
 	}
 
 	// Period mode: use period or the shared backend default.
@@ -634,5 +595,22 @@ func extractMessageID(path string) string {
 // server's UTC date; comparing against plain UTC rejected it as "in the
 // future". UTC+14 is the furthest-ahead offset in use.
 func isFutureCalendarDate(date time.Time) bool {
-	return date.After(time.Now().UTC().Add(14 * time.Hour))
+	return stats.IsFutureCalendarDate(date, time.Now())
+}
+
+// periodRangeMessage is the HTTP 400 wording for each explicit-range rule
+// stats.ValidatePeriodRange can reject.
+func periodRangeMessage(issue stats.PeriodRangeIssue) string {
+	switch issue {
+	case stats.PeriodRangeFromFuture:
+		return "from date cannot be in the future"
+	case stats.PeriodRangeToInvalid:
+		return "invalid to date: expected YYYY-MM-DD format"
+	case stats.PeriodRangeToFuture:
+		return "to date cannot be in the future"
+	case stats.PeriodRangeInverted:
+		return "from date must be before or equal to to date"
+	default:
+		return "invalid from date: expected YYYY-MM-DD format"
+	}
 }

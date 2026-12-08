@@ -84,6 +84,44 @@ describe('AssistantProviders', () => {
     expect(requests.filter((request) => request.method === 'GET')).toHaveLength(1)
   })
 
+  it('makes a listed model the assistant model in one click', async () => {
+    const requests = stubApi(responseBody(), (request) => {
+      if (request.path.endsWith('/api/v1/assistant/selection') && request.method === 'PUT') {
+        return jsonResponse({ provider_id: 'custom_local', model_id: 'manual-model', revision: 5, updated_ms: 2 })
+      }
+      return undefined
+    })
+
+    render(<AssistantProviders />)
+    const custom = within(await screen.findByRole('region', { name: 'Local model' }))
+    const builtIn = within(screen.getByRole('region', { name: 'MiniMax' }))
+    // The active model is marked; every other usable one is a way to switch.
+    expect(builtIn.getByRole('button', { name: /MiniMax-M3/ }).getAttribute('aria-pressed')).toBe('true')
+    const chip = custom.getByRole('button', { name: /manual-model · 32k · unverified/ })
+    expect(chip.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(chip)
+
+    await waitFor(() => expect(custom.getByRole('button', { name: /manual-model/ }).getAttribute('aria-pressed')).toBe('true'))
+    expect(builtIn.getByRole('button', { name: /MiniMax-M3/ }).getAttribute('aria-pressed')).toBe('false')
+    const update = requests.find((request) => request.path.endsWith('/assistant/selection') && request.method === 'PUT')
+    expect(JSON.parse(update?.body ?? '{}')).toEqual({ provider_id: 'custom_local', model_id: 'manual-model' })
+    expect((await screen.findByLabelText('Active assistant provider and model')).textContent).toContain('manual-model')
+  })
+
+  it('says the assistant is off when a model could be chosen but none is', async () => {
+    const data = responseBody()
+    data.selection = { provider_id: '', model_id: '', revision: 6, updated_ms: 3 }
+    stubApi(data)
+
+    render(<AssistantProviders />)
+    await screen.findByLabelText('Active assistant provider and model')
+    expect(screen.getByText('The assistant is off')).toBeTruthy()
+    // No chip claims to be the active model.
+    expect(screen.queryAllByRole('button', { pressed: true })).toHaveLength(0)
+    expect(screen.getAllByRole('button', { pressed: false }).length).toBeGreaterThan(0)
+  })
+
   it('requires an explicit warning acknowledgement for an HTTP custom endpoint', async () => {
     stubApi(responseBody())
     render(<AssistantProviders />)

@@ -137,7 +137,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST "+apiV1Prefix+"/assistant/chat", s.handlers.AssistantChat)
 	s.mux.HandleFunc("POST "+apiV1Prefix+"/assistant/chat/stream", s.handlers.AssistantChatStream)
 	s.mux.HandleFunc("GET "+apiV1Prefix+"/assistant/sessions", s.handlers.AssistantSessions)
+	s.mux.HandleFunc("DELETE "+apiV1Prefix+"/assistant/sessions", s.handlers.AssistantSessionsClear)
 	s.mux.HandleFunc("GET "+apiV1Prefix+"/assistant/sessions/{id}", s.handlers.AssistantSessionByID)
+	s.mux.HandleFunc("PATCH "+apiV1Prefix+"/assistant/sessions/{id}", s.handlers.AssistantSessionUpdate)
 	s.mux.HandleFunc("DELETE "+apiV1Prefix+"/assistant/sessions/{id}", s.handlers.AssistantSessionDelete)
 	s.mux.HandleFunc("GET /health", s.healthHandler)
 }

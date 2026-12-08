@@ -54,6 +54,10 @@ export const ICON_PATHS = {
   'key': '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/>',
   'copy': '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>',
   'menu': '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  'panel-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  'picture-in-picture': '<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="11.5" y="11" width="6.5" height="5.5" rx="1"/>',
+  'square': '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  'shield': '<path d="M12 3l7 3v5.5c0 4.4-2.9 8-7 9.5-4.1-1.5-7-5.1-7-9.5V6l7-3z"/>',
 } as const
 
 export type IconName = keyof typeof ICON_PATHS

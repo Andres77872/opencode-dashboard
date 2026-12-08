@@ -56,7 +56,9 @@ const (
 
 var (
 	ErrSessionNotFound = errors.New("assistant chat session not found")
-	ErrInvalidTurn     = errors.New("invalid assistant chat turn")
+	// ErrInvalidTitle rejects a rename to a title with no visible characters.
+	ErrInvalidTitle = errors.New("assistant chat session title is required")
+	ErrInvalidTurn  = errors.New("invalid assistant chat turn")
 )
 
 // chatTables is the complete set of tables this store owns. It drives both
@@ -482,10 +484,18 @@ func newSessionID() (string, error) {
 // TitleFromPrompt derives a bounded single-line session title from the first
 // user prompt.
 func TitleFromPrompt(prompt string) string {
-	title := strings.Join(strings.Fields(prompt), " ")
+	title := normalizeTitle(prompt)
 	if title == "" {
 		return "New conversation"
 	}
+	return title
+}
+
+// normalizeTitle collapses a title to one bounded line. It is the single rule
+// for what a stored title looks like, whether derived from a prompt or typed
+// by the user, so a listing never has to defend against either.
+func normalizeTitle(value string) string {
+	title := strings.Join(strings.Fields(value), " ")
 	runes := []rune(title)
 	if len(runes) > MaxTitleLength {
 		title = strings.TrimSpace(string(runes[:MaxTitleLength-1])) + "…"
@@ -892,6 +902,47 @@ func (s *Store) DeleteSession(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("delete chat session: %w", err)
 	}
 	return affected > 0, nil
+}
+
+// RenameSession replaces a session's title and returns the title as stored.
+// The title is display metadata only: it is not part of the signed history, so
+// renaming never affects what can be replayed to a model. updated_ms is left
+// alone so a rename does not reorder the listing.
+func (s *Store) RenameSession(ctx context.Context, id, title string) (string, error) {
+	if !IsValidSessionID(id) {
+		return "", ErrSessionNotFound
+	}
+	normalized := normalizeTitle(title)
+	if normalized == "" {
+		return "", ErrInvalidTitle
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE chat_sessions SET title = ? WHERE session_id = ?`, normalized, id)
+	if err != nil {
+		return "", fmt.Errorf("rename chat session: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("rename chat session: %w", err)
+	}
+	if affected == 0 {
+		return "", ErrSessionNotFound
+	}
+	return normalized, nil
+}
+
+// DeleteAllSessions removes every session with its turns, messages, tool
+// calls, and specialist runs, reporting how many sessions were deleted. The
+// history signing key is kept: it identifies this store, not a conversation.
+func (s *Store) DeleteAllSessions(ctx context.Context) (int64, error) {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM chat_sessions`)
+	if err != nil {
+		return 0, fmt.Errorf("delete chat sessions: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("delete chat sessions: %w", err)
+	}
+	return affected, nil
 }
 
 func encodeStrings(values []string) (string, error) {

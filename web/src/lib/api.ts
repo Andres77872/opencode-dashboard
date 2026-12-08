@@ -430,6 +430,18 @@ export async function deleteAssistantSession(id: string, signal?: AbortSignal) {
   }
 }
 
+/** Renames a saved conversation; the server returns the normalized title it stored. */
+export function renameAssistantSession(id: string, title: string, signal?: AbortSignal) {
+  return request<{ id: string; title: string }>(`/api/v1/assistant/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }), signal,
+  })
+}
+
+/** Deletes every saved conversation and reports how many were removed. */
+export function clearAssistantSessions(signal?: AbortSignal) {
+  return request<{ deleted: number }>('/api/v1/assistant/sessions', { method: 'DELETE', cache: 'no-store', signal })
+}
+
 export async function streamAssistantChat(
   payload: AssistantChatRequest,
   onEvent: (event: AssistantStreamEvent) => void,

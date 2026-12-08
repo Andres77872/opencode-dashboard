@@ -84,7 +84,7 @@ func (m *model) openPeriodPicker() {
 }
 
 func (m *model) resetForPeriodChange() {
-	m.dailyCursor = 0
+	m.dailyCursor = -1
 	m.models.cursor = 0
 	m.tools.cursor = 0
 	m.projects.cursor = 0
@@ -99,35 +99,27 @@ func (m *model) applyPeriodPreset(preset string) (tea.Model, tea.Cmd) {
 	return m, m.reloadAll()
 }
 
-// validateCustomDates mirrors the web handler's range validation so the TUI gives
-// fast local feedback; the authoritative window is still computed server-side.
+// validateCustomDates applies the explicit-range rule the HTTP API enforces
+// (stats.ValidatePeriodRange — one rule, two front ends) and words the result
+// for the picker.
 func validateCustomDates(from, to string) (stats.PeriodQuery, string) {
-	from = strings.TrimSpace(from)
-	to = strings.TrimSpace(to)
-	if from == "" {
+	pq, issue := stats.ValidatePeriodRange(strings.TrimSpace(from), strings.TrimSpace(to), time.Now())
+	switch issue {
+	case stats.PeriodRangeValid:
+		return pq, ""
+	case stats.PeriodRangeFromMissing:
 		return stats.PeriodQuery{}, "from date is required (YYYY-MM-DD)"
-	}
-	ft, err := time.Parse("2006-01-02", from)
-	if err != nil {
+	case stats.PeriodRangeFromInvalid:
 		return stats.PeriodQuery{}, "invalid from date: expected YYYY-MM-DD"
-	}
-	now := time.Now().UTC()
-	if ft.After(now) {
+	case stats.PeriodRangeFromFuture:
 		return stats.PeriodQuery{}, "from date cannot be in the future"
+	case stats.PeriodRangeToInvalid:
+		return stats.PeriodQuery{}, "invalid to date: expected YYYY-MM-DD"
+	case stats.PeriodRangeToFuture:
+		return stats.PeriodQuery{}, "to date cannot be in the future"
+	default:
+		return stats.PeriodQuery{}, "from must be before or equal to to"
 	}
-	if to != "" {
-		tt, err := time.Parse("2006-01-02", to)
-		if err != nil {
-			return stats.PeriodQuery{}, "invalid to date: expected YYYY-MM-DD"
-		}
-		if tt.After(now) {
-			return stats.PeriodQuery{}, "to date cannot be in the future"
-		}
-		if ft.After(tt) {
-			return stats.PeriodQuery{}, "from must be before or equal to to"
-		}
-	}
-	return stats.PeriodQuery{From: from, To: to}, ""
 }
 
 func (m *model) applyPeriodCustom() (tea.Model, tea.Cmd) {
@@ -163,7 +155,7 @@ func (m *model) updatePeriodPickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		case matches(key, m.keys.Bottom...):
 			p.cursor = len(periodPresets)
 			return m, nil
-		case matches(key, m.keys.Toggle...):
+		case matches(key, m.keys.Select...):
 			if p.cursor >= len(periodPresets) {
 				p.mode = periodPickerCustom
 				p.err = ""
@@ -193,62 +185,63 @@ func (m *model) updatePeriodPickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		}
 		return m, nil
 	default:
-		if len(msg.Text) > 0 && msg.Text != " " {
-			if p.customField == 0 {
-				p.fromDraft += msg.Text
-			} else {
-				p.toDraft += msg.Text
+		// Dates only: digits and dashes, at most YYYY-MM-DD long.
+		draft := &p.fromDraft
+		if p.customField == 1 {
+			draft = &p.toDraft
+		}
+		for _, r := range msg.Text {
+			if (r >= '0' && r <= '9' || r == '-') && len(*draft) < len("2006-01-02") {
+				*draft += string(r)
 			}
 		}
+		p.err = ""
 		return m, nil
 	}
 }
 
-func (m *model) renderPeriodPicker(base string, bodyHeight int) string {
+func (m *model) renderPeriodPicker(bodyHeight int) string {
 	s := m.styles
 	p := m.periodPicker
-
+	style := s.OverlayPanel
 	lines := []string{s.PanelTitle.Render("Time range"), ""}
 
-	for i, preset := range periodPresets {
-		label := periodPresetLabels[preset]
-		row := padRight(label, 16) + s.Muted.Render("("+preset+")")
-		if p.mode == periodPickerPresets && i == p.cursor {
+	if p.mode == periodPickerCustom {
+		// The custom form replaces the preset list so it fits short terminals.
+		lines = append(lines, s.Muted.Render("Custom range — dates as YYYY-MM-DD"), "")
+		fromLine := "  from " + fieldValue(p.fromDraft)
+		toLine := "  to   " + fieldValue(p.toDraft)
+		if p.customField == 0 {
+			fromLine = s.Accent.Render("> from ") + fieldValue(p.fromDraft) + s.Accent.Render("_")
+		} else {
+			toLine = s.Accent.Render("> to   ") + fieldValue(p.toDraft) + s.Accent.Render("_")
+		}
+		lines = append(lines, s.Text.Render(fromLine), s.Text.Render(toLine), s.Muted.Render("  leave \"to\" empty for \"until now\""))
+		if p.err != "" {
+			lines = append(lines, "", s.Danger.Render(p.err))
+		}
+		lines = append(lines, "", s.Muted.Render("Enter apply • Tab switch field • Esc back"))
+		return m.placeOverlay(style, m.overlayWidth(52), lines, bodyHeight)
+	}
+
+	// Presets plus the "Custom range…" entry, windowed when the body is short.
+	entries := len(periodPresets) + 1
+	limit := max(bodyHeight-style.GetVerticalFrameSize()-4, 3)
+	start, end := tableWindow(entries, p.cursor, limit)
+	for i := start; i < end; i++ {
+		row := "Custom range…"
+		if i < len(periodPresets) {
+			preset := periodPresets[i]
+			row = padRight(periodPresetLabels[preset], 16) + s.Muted.Render("("+preset+")")
+		}
+		if i == p.cursor {
 			lines = append(lines, s.TableRowActive.Render("> "+row))
 		} else {
 			lines = append(lines, s.TableRow.Render("  "+row))
 		}
 	}
-
-	// Custom range entry row.
-	customRow := "Custom range…"
-	if p.mode == periodPickerPresets && p.cursor == len(periodPresets) {
-		lines = append(lines, s.TableRowActive.Render("> "+customRow))
-	} else {
-		lines = append(lines, s.TableRow.Render("  "+customRow))
-	}
-
-	if p.mode == periodPickerCustom {
-		lines = append(lines, "", s.Muted.Render("Enter dates as YYYY-MM-DD (Tab switches field):"))
-		fromLine := "  from " + fieldValue(p.fromDraft)
-		toLine := "  to   " + fieldValue(p.toDraft)
-		if p.customField == 0 {
-			fromLine = s.Accent.Render("> from ") + fieldValue(p.fromDraft)
-		} else {
-			toLine = s.Accent.Render("> to   ") + fieldValue(p.toDraft)
-		}
-		lines = append(lines, s.Text.Render(fromLine), s.Text.Render(toLine))
-		if p.err != "" {
-			lines = append(lines, "", s.Danger.Render(p.err))
-		}
-		lines = append(lines, "", s.Muted.Render("Enter apply • Tab switch field • Esc back"))
-	} else {
-		lines = append(lines, "", s.Muted.Render("Enter apply • j/k move • Esc cancel"))
-	}
-
-	panelWidth := max(min(m.width-8, 52), 36)
-	box := s.OverlayPanel.Width(panelWidth).Render(joinLines(lines...))
-	return m.placeOverlay(box, bodyHeight)
+	lines = append(lines, "", s.Muted.Render("Enter apply • j/k move • Esc cancel"))
+	return m.placeOverlay(style, m.overlayWidth(52), lines, bodyHeight)
 }
 
 func fieldValue(v string) string {

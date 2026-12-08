@@ -1416,6 +1416,100 @@ func TestAssistantSessionEndpointsListGetDelete(t *testing.T) {
 	}
 }
 
+func TestAssistantSessionRenameAndClear(t *testing.T) {
+	service := &fakeAssistantService{}
+	server, store := assistantTestServerWithChatLog(t, service)
+	ctx := context.Background()
+	first, err := store.AppendTurn(ctx, chatstore.Turn{UserContent: "How is usage?", AssistantContent: "Usage report."})
+	if err != nil {
+		t.Fatalf("AppendTurn: %v", err)
+	}
+	if _, err := store.AppendTurn(ctx, chatstore.Turn{UserContent: "And cost?", AssistantContent: "Cost report."}); err != nil {
+		t.Fatalf("AppendTurn: %v", err)
+	}
+
+	patch := func(id, contentType, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPatch, testOrigin+"/api/v1/assistant/sessions/"+id, strings.NewReader(body))
+		if contentType != "" {
+			request.Header.Set("Content-Type", contentType)
+		}
+		recorder := httptest.NewRecorder()
+		server.Handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	recorder := patch(first.SessionID, "application/json", `{"title":"  Weekly   review "}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("rename status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if cache := recorder.Header().Get("Cache-Control"); cache != "no-store" {
+		t.Fatalf("rename Cache-Control = %q", cache)
+	}
+	var renamed struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &renamed); err != nil {
+		t.Fatalf("decode rename: %v", err)
+	}
+	if renamed.ID != first.SessionID || renamed.Title != "Weekly review" {
+		t.Fatalf("rename response = %+v", renamed)
+	}
+	detail, err := store.GetSession(ctx, first.SessionID)
+	if err != nil || detail.Session.Title != "Weekly review" {
+		t.Fatalf("stored title = %+v, err = %v", detail, err)
+	}
+
+	for name, attempt := range map[string]struct {
+		id, contentType, body string
+		want                  int
+	}{
+		"blank title":      {first.SessionID, "application/json", `{"title":"   "}`, http.StatusBadRequest},
+		"missing title":    {first.SessionID, "application/json", `{}`, http.StatusBadRequest},
+		"unknown field":    {first.SessionID, "application/json", `{"title":"x","model":"y"}`, http.StatusBadRequest},
+		"trailing content": {first.SessionID, "application/json", `{"title":"x"}{"title":"y"}`, http.StatusBadRequest},
+		"not json":         {first.SessionID, "application/json", `title=x`, http.StatusBadRequest},
+		"wrong media type": {first.SessionID, "text/plain", `{"title":"x"}`, http.StatusUnsupportedMediaType},
+		"missing session":  {"cs_00000000000000000000000000000000", "application/json", `{"title":"x"}`, http.StatusNotFound},
+		"oversized body":   {first.SessionID, "application/json", `{"title":"` + strings.Repeat("x", 8<<10) + `"}`, http.StatusBadRequest},
+	} {
+		if got := patch(attempt.id, attempt.contentType, attempt.body); got.Code != attempt.want {
+			t.Fatalf("%s: status = %d, want %d (body %s)", name, got.Code, attempt.want, got.Body.String())
+		}
+	}
+
+	// A forged cross-site request must not rename or wipe anything.
+	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+		path := "/api/v1/assistant/sessions"
+		if method == http.MethodPatch {
+			path += "/" + first.SessionID
+		}
+		request := httptest.NewRequest(method, testOrigin+path, strings.NewReader(`{"title":"pwned"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "https://evil.example")
+		forged := httptest.NewRecorder()
+		server.Handler.ServeHTTP(forged, request)
+		if forged.Code != http.StatusForbidden {
+			t.Fatalf("forged %s status = %d, want 403", method, forged.Code)
+		}
+	}
+	if sessions, err := store.ListSessions(ctx, 10); err != nil || len(sessions) != 2 {
+		t.Fatalf("sessions after forged requests = %d, err = %v", len(sessions), err)
+	}
+
+	recorder = httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, testOrigin+"/api/v1/assistant/sessions", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("clear status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"deleted":2`) {
+		t.Fatalf("clear body = %s", recorder.Body.String())
+	}
+	if sessions, err := store.ListSessions(ctx, 10); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions after clear = %d, err = %v", len(sessions), err)
+	}
+}
+
 func TestAssistantSessionEndpointsWithoutStoreAreUnavailable(t *testing.T) {
 	server := assistantTestServer(&fakeAssistantService{status: analyticsagent.Status{Available: true}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, endpoint := range []struct {
@@ -1425,6 +1519,8 @@ func TestAssistantSessionEndpointsWithoutStoreAreUnavailable(t *testing.T) {
 		{http.MethodGet, "/api/v1/assistant/sessions"},
 		{http.MethodGet, "/api/v1/assistant/sessions/cs_00000000000000000000000000000000"},
 		{http.MethodDelete, "/api/v1/assistant/sessions/cs_00000000000000000000000000000000"},
+		{http.MethodPatch, "/api/v1/assistant/sessions/cs_00000000000000000000000000000000"},
+		{http.MethodDelete, "/api/v1/assistant/sessions"},
 	} {
 		recorder := httptest.NewRecorder()
 		server.Handler.ServeHTTP(recorder, httptest.NewRequest(endpoint.method, testOrigin+endpoint.path, nil))

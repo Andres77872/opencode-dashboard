@@ -9,7 +9,7 @@ See your usage across **OpenCode**, **Claude Code**, **Codex**, **Kimi Code**, *
 **opencode-dashboard** reads each tool's local usage data read-only, stores dashboard-owned aggregate metadata in a local SQLite cache, and renders it two ways:
 
 - **Web dashboard** — browser SPA served at `http://127.0.0.1:7450`
-- **TUI dashboard** — terminal interface built with Bubble Tea
+- **TUI dashboard** — a lean monitoring view for the terminal, built with Bubble Tea
 
 It supports six data sources, all read **read-only** and **local-only**:
 
@@ -331,7 +331,7 @@ The equivalent API is `GET`/`POST`/`DELETE /api/v1/pricing/aliases`.
 ### Privacy
 
 - **Read-only source history** — no transcript, session file, source database, or source configuration is ever written to or mutated. The Kimi quota monitor may refresh Kimi's OAuth credential file using the same atomic flow and cross-process lock as Kimi Code itself; it does not alter session history.
-- **Local by default** — historical dashboard data is read from local paths and served on `127.0.0.1`. The quota monitor makes authenticated requests only for providers whose quota is exposed through an official live API (Kimi Code and MiniMax), and the optional analytics assistant sends the disclosed chat and aggregate metrics only to the globally selected provider destination when used.
+- **Local by default** — historical dashboard data is read from local paths and served on `127.0.0.1`. The quota monitor — in the web dashboard and on the TUI's Overview and Quotas tabs — makes authenticated requests only for providers whose quota is exposed through an official live API (Kimi Code and MiniMax), and the optional analytics assistant sends the disclosed chat and aggregate metrics only to the globally selected provider destination when used.
 - **Dashboard-owned local state** — everything the dashboard writes lives under `~/.local/share/opencode-dashboard/` and is removed by `opencode-dashboard uninstall` (listed below).
 - **Self-maintaining consolidation** — an empty cache is built by a background sync at startup (views serve live raw data meanwhile). Once ready, the cache covers only hours older than the finality cutoff; the window after it is read live from raw content on every read and merged, so cached views stay complete through now. A background sync also runs every 30 minutes, and a read starts one when the last successful sync is stale. The web top bar database action opens a sync panel with status, progress, last update, logs, incremental resync, and clear-and-rebuild.
 - **No cached transcripts** — raw conversation text, reasoning text, tool input, tool output, and patches are not stored in the dashboard cache.
@@ -350,7 +350,7 @@ The equivalent API is `GET`/`POST`/`DELETE /api/v1/pricing/aliases`.
 
 ## Quota tracking
 
-Besides historical usage, the dashboard shows the **remaining subscription quota** for the provider accounts on the machine — a compact strip in the sidebar and detailed cards on the Overview page, served by `GET /api/v1/quotas`. Provider enforcement windows are normalized to used-percent with reset times; Kimi Code also exposes its optional Extra Usage balance and monthly spending cap. Collection uses **official surfaces only** — no reverse-engineered private endpoints:
+Besides historical usage, the dashboard shows the **remaining subscription quota** for the provider accounts on the machine — a compact strip in the sidebar and detailed cards on the Overview page, served by `GET /api/v1/quotas`. The TUI reads the same quota service: a one-line strip on its Overview and a card per provider on its Quotas tab. Provider enforcement windows are normalized to used-percent with reset times; Kimi Code also exposes its optional Extra Usage balance and monthly spending cap. Collection uses **official surfaces only** — no reverse-engineered private endpoints:
 
 | Provider | Setup | How the data is obtained |
 |----------|-------|--------------------------|
@@ -385,15 +385,15 @@ Codex and Claude quota only refresh while their CLI is running; the dashboard ma
 
 ## Analytics assistant (web only)
 
-The web dashboard exposes a floating, draggable report assistant with a global provider/model selection. Built-in Kimi and MiniMax appear after authenticated model discovery succeeds; MiniMax remains restricted to the exact `MiniMax-M3` model. The Config page can also add OpenAI Chat Completions-compatible endpoints, discover `/models`, or register an exact manual model ID and context limit when discovery is unavailable. There is no automatic provider failover, and the TUI does not initialize the agent.
+The web dashboard has a report assistant that opens from the **Ask** button in the top bar, with a global provider/model selection. On a wide window it docks beside the page, which reflows next to it; it can also float as a draggable, resizable panel, and on a phone it takes the whole screen. Closing the panel does not cancel an answer in progress: the button shows that it is still working and when the answer is ready. Built-in Kimi and MiniMax appear after authenticated model discovery succeeds; MiniMax remains restricted to the exact `MiniMax-M3` model. The Config page can also add OpenAI Chat Completions-compatible endpoints, discover `/models`, or register an exact manual model ID and context limit when discovery is unavailable. There is no automatic provider failover, and the TUI does not initialize the agent.
 
 The agent loop and every analytics tool run in the Go backend. Assistant prose streams into the chat while it is generated, and privacy-safe cards show each allowlisted analytics tool as it starts and finishes. A lead analyst answers the question and can delegate a focused investigation to a bounded specialist — trend, cost, tooling, workload, or integrity — whose task, finding, tool calls, and token usage are shown nested under the delegation. The browser never receives the MiniMax credential or provider reasoning, and never calls MiniMax directly. Valid tool arguments are strict-normalized before source execution; rejected proposals are redacted. Tools are read-only and aggregate-only: raw transcripts, coding prompts/reasoning, patches, coding-tool payloads, configs, secrets, paths, raw diagnostics/errors, raw event/per-session timestamps, and raw request/session identifiers are outside the allowlist; aggregate UTC day/hour labels are retained for trends. The disclosed current route, source, structured range, and browser timezone can accompany the question as navigation context. Reports name what they rank — model, provider, and tool identifiers are published product names and travel as recorded, and projects travel as their leaf name (`/home/you/work/alpha` → `alpha`) with a stable reference; anything shaped like a path, URL, or other local state is replaced with a process-scoped pseudonym instead. Cross-source costs remain separated by provenance. The assistant uses `requests` for outbound-attempt questions, keeps `messages` for transcript semantics, and must disclose Kimi trace/usage gaps and truncated evidence instead of interpreting unavailable values as zero.
 
 Answers can carry figures. The lead analyst may write a ` ```chart ` block — a bar ranking, a column or stacked composition, a line or area trend, a donut share, or a heatmap — or a ` ```mermaid ` flowchart, sequence diagram, or pie, and the panel renders it as a titled figure with a hover tooltip, a data-table view, and a copy control. No charting or diagramming package is bundled: the specs are parsed, validated, and laid out by local pure modules and drawn as real SVG, so diagram text can never become markup and the dashboard still works offline. Every charted number has to come from a tool result in that turn, values the evidence does not establish are drawn as gaps rather than zeros, and a figure never replaces the prose disclosure of what is missing.
 
-Completed conversations are saved locally with everything that produced them — tool inputs and outputs, specialist findings, per-turn provider token usage, timing, and the view the question was asked from — so a saved conversation restores exactly what was shown live. Assistant history lives in its own SQLite database and is never migrated: a database from a different schema version is rebuilt empty and the reset is logged.
+Completed conversations are saved locally with everything that produced them — tool inputs and outputs, specialist findings, per-turn provider token usage, timing, and the view the question was asked from — so a saved conversation restores exactly what was shown live. The conversation that was open comes back after a reload, and the panel's saved-conversations view searches them by name or model, groups them by when they were last used, and renames or deletes one or all of them. A question that fails or is stopped stays in the transcript with a retry. Assistant history lives in its own SQLite database and is never migrated: a database from a different schema version is rebuilt empty and the reset is logged.
 
-Configure a provider in **Config → Assistant providers**, select a model, and open the floating assistant. Kimi prefers `OPENCODE_DASHBOARD_KIMI_API_KEY` (and optional `OPENCODE_DASHBOARD_KIMI_BASE_URL`) before reusing Kimi Code OAuth; MiniMax uses `OPENCODE_DASHBOARD_MINIMAX_API_KEY` before the existing OpenCode auth-store fallback. Custom keys are optional for unauthenticated local servers and are stored as plaintext in the hardened local settings DB; they are never returned by the API. A saved key follows a base URL edit only within the same scheme, host, and port: moving a provider to another host requires re-entering the key or clearing it, so a settings change cannot redirect the key to a different server. HTTP requires an explicit warning acknowledgement and is limited to loopback/private-LAN IP endpoints. The first-use disclosure is bound to the provider destination. A model switch at the same endpoint keeps consent; a provider or endpoint change renews it. A complete run is limited to 90 seconds by default; `OPENCODE_DASHBOARD_ASSISTANT_TIMEOUT` accepts `10s` through `5m`, with `OPENCODE_DASHBOARD_MINIMAX_TIMEOUT` retained as a deprecated fallback. See [the agent architecture, tool contracts, loop limits, and privacy model](docs/analytics-assistant.md).
+Configure a provider in **Config → Assistant providers**, select a model — from the picker or by choosing any listed model on its provider card — and open the assistant from the top bar. The model can also be switched from the composer. Kimi prefers `OPENCODE_DASHBOARD_KIMI_API_KEY` (and optional `OPENCODE_DASHBOARD_KIMI_BASE_URL`) before reusing Kimi Code OAuth; MiniMax uses `OPENCODE_DASHBOARD_MINIMAX_API_KEY` before the existing OpenCode auth-store fallback. Custom keys are optional for unauthenticated local servers and are stored as plaintext in the hardened local settings DB; they are never returned by the API. A saved key follows a base URL edit only within the same scheme, host, and port: moving a provider to another host requires re-entering the key or clearing it, so a settings change cannot redirect the key to a different server. HTTP requires an explicit warning acknowledgement and is limited to loopback/private-LAN IP endpoints. The first-use disclosure is bound to the provider destination. A model switch at the same endpoint keeps consent; a provider or endpoint change renews it. A complete run is limited to 90 seconds by default; `OPENCODE_DASHBOARD_ASSISTANT_TIMEOUT` accepts `10s` through `5m`, with `OPENCODE_DASHBOARD_MINIMAX_TIMEOUT` retained as a deprecated fallback. See [the agent architecture, tool contracts, loop limits, and privacy model](docs/analytics-assistant.md).
 
 ## Prerequisites
 
@@ -544,71 +544,35 @@ opencode-dashboard tui --rebuild-cache       # Remove dashboard cache before sta
 opencode-dashboard tui --no-cache            # Start without dashboard cache
 ```
 
+The TUI is for monitoring: the numbers, the trend, and the quotas, refreshed on their own every 60 seconds. It has no drill-downs, transcripts, or configuration previews — those live in the web dashboard, and `Enter` on a row says so. Both front ends are built on the same data layer (the source registry behind `/api/v1` and the quota service behind `/api/v1/quotas`), opened by the same startup code, so the same flags, sources, cache, and source switches apply to both.
+
+| Tab | Shows |
+|-----|-------|
+| `1` Overview | All sources together: headline totals, a per-source table, the busiest quota window per provider, an activity sparkline, the token mix, and the leading models, projects, and tools |
+| `2` Daily | One bar per day or hour for the chosen metric, with the selected bucket's totals |
+| `3` Projects, `4` Tools, `5` Models | A filterable, sortable table with headline totals |
+| `6` Sessions | The same table, one server-side page at a time |
+| `7` Quotas | Each provider's plan, state, usage windows with reset times, and setup help when it is not configured |
+
 Key bindings:
 
 | Keys | Action |
 |------|--------|
-| `1`–`7` | Jump to tab (Overview, Daily, Models, Tools, Projects, Sessions, Config) |
+| `1`–`7` | Jump to tab |
 | `←`/`→`, `h`/`l`, `[`/`]` | Previous / next tab |
-| `↑`/`↓`, `k`/`j`, `g`/`G` | Move / jump to top / bottom |
-| `p` / `n` | Previous / next page |
-| `enter` / `space` | Open detail or drill-down overlay |
 | `S` | Switch data source |
-| `T` | Open the time-range picker |
-| `t` | Cycle the displayed metric |
-| `d` | Daily: toggle the overall / requested-processing-mode lens (Codex only) |
+| `T` | Open the time-range picker (presets or a custom range) |
+| `r` | Refresh now |
+| `a` | Turn the 60-second auto-refresh on or off |
+| `↑`/`↓`, `k`/`j`, `g`/`G` | Move rows or days, scroll Quotas / jump to top or bottom |
 | `/` | Filter the current table |
-| `s` | Sort the current table |
-| `r` | Refresh |
-| `?` | Help · `esc` close overlay · `q` quit |
+| `s` | Cycle the current table's sort |
+| `n` / `p`, `PgDn` / `PgUp` | Next / previous page of Sessions |
+| `t` | Cycle the Daily metric |
+| `?` | Show the key reference |
+| `q`, `Ctrl+C` | Quit |
 
-### Flags
-
-| Flag | Commands | Description |
-|------|----------|-------------|
-| `--host <addr>` | `web` | Bind address (default `127.0.0.1`; `0.0.0.0` for LAN access) |
-| `--port <n>` | `web` | Port to bind (default `7450`) |
-| `--allowed-hosts <names>` | `web` | Comma-separated hostnames the server answers besides IP addresses and `localhost` (for example a reverse proxy name) |
-| `--db <path>` | `web`, `tui` | Explicit OpenCode SQLite database path |
-| `--channel <c>` | `web`, `tui` | Resolve a channel-specific OpenCode DB (`stable`/`latest`/`beta`/custom) |
-| `--source <id>` | `web`, `tui` | Initial source: `opencode`, `claude_code`, `codex`, `kimi_code`, `qwen_code`, or `antigravity` (default `opencode`) |
-| `--claude-home <dir>` | `web`, `tui` | Claude Code config directory |
-| `--codex-home <dir>` | `web`, `tui` | Codex config directory |
-| `--kimi-home <dir>` | `web`, `tui` | Kimi Code home directory |
-| `--qwen-home <dir>` | `web`, `tui` | Qwen Code home directory |
-| `--antigravity-home <dir>` | `web`, `tui` | Antigravity data directory |
-| `--cache-db <path>` | `web`, `tui` | Dashboard-owned SQLite cache path |
-| `--rebuild-cache` | `web`, `tui` | Delete the dashboard cache before start |
-| `--no-cache` | `web`, `tui` | Run against live sources without using the dashboard cache |
-| `--no-open` | `web` | Do not launch the browser automatically |
-
-`--no-cache` and `--rebuild-cache` are mutually exclusive.
-
-### Runtime environment variables
-
-Every path override below is outranked by its equivalent flag.
-
-| Variable | Read by | Purpose |
-|----------|---------|---------|
-| `OPENCODE_DASHBOARD_DB` | `web`, `tui` | OpenCode SQLite database path (below `--db` and `--channel`) |
-| `OPENCODE_DASHBOARD_CACHE_DB` | `web`, `tui` | Dashboard usage-cache path (below `--cache-db`) |
-| `CLAUDE_CONFIG_DIR` | `web`, `tui` | Claude Code config directory (below `--claude-home`) |
-| `OPENCODE_DASHBOARD_CODEX_HOME` | `web`, `tui` | Codex home (below `--codex-home`) |
-| `KIMI_CODE_HOME` | `web`, `tui` | Kimi Code home (below `--kimi-home`); also used by Kimi Code itself |
-| `QWEN_CODE_HOME` | `web`, `tui` | Qwen Code home (below `--qwen-home`) |
-| `OPENCODE_DASHBOARD_ANTIGRAVITY_HOME` | `web`, `tui` | Antigravity home (below `--antigravity-home`) |
-| `OPENCODE_DASHBOARD_MINIMAX_API_KEY` | `web` | Enables the [analytics assistant](#analytics-assistant-web-only); falls back to opencode's auth store |
-| `OPENCODE_DASHBOARD_MINIMAX_BASE_URL` | `web` | MiniMax API base override (China region, integration tests); never accepted from the browser |
-| `OPENCODE_DASHBOARD_KIMI_API_KEY` | `web` | Kimi assistant API key; falls back to the existing Kimi Code OAuth login |
-| `OPENCODE_DASHBOARD_KIMI_BASE_URL` | `web` | Kimi assistant API base override |
-| `OPENCODE_DASHBOARD_ASSISTANT_TIMEOUT` | `web` | Provider-neutral whole-run assistant budget, `10s`–`5m` (default `90s`) |
-| `OPENCODE_DASHBOARD_MINIMAX_TIMEOUT` | `web` | Deprecated timeout fallback used only when the generic variable is unset |
-
-Setting a source's home directory — by flag or by environment variable — also
-registers that source even when its data is missing, so it appears as
-*unavailable* with a diagnostic instead of silently disappearing.
-
-### Time ranges
+The layout adapts to the terminal: columns appear as width allows, the tab bar collapses to one row on a terminal narrower than 80 columns or shorter than 30 rows, and anything under 60×14 shows a "terminal too small" message instead of a broken frame.
 
 Every view honors a global time range. Presets:
 
@@ -701,7 +665,9 @@ The web command also serves a JSON API under `/api/v1`. Most endpoints accept a 
 | `POST /api/v1/assistant/chat/stream` | Stream assistant text plus privacy-safe round, tool, and specialist lifecycle events (NDJSON) | bounded user/assistant history |
 | `GET /api/v1/assistant/sessions` | List saved conversations with their totals | — |
 | `GET /api/v1/assistant/sessions/{id}` | Restore one conversation with its tool calls, specialist runs, and usage | — |
+| `PATCH /api/v1/assistant/sessions/{id}` | Rename a saved conversation | `title` |
 | `DELETE /api/v1/assistant/sessions/{id}` | Delete a saved conversation | — |
+| `DELETE /api/v1/assistant/sessions` | Delete every saved conversation | — |
 | `GET /api/v1/version` | Build info | — |
 | `GET /health` | Health check | — |
 
@@ -715,7 +681,7 @@ and does not repeat the overview, project, or tool scans.
 
 ## Analytics surfaces
 
-Both web and TUI expose the same seven surfaces:
+The web dashboard has seven surfaces:
 
 | Surface | Description |
 |---------|-------------|
@@ -725,11 +691,11 @@ Both web and TUI expose the same seven surfaces:
 | Tools | Tool invocation counts and patterns |
 | Projects | Per-project aggregation, with project detail drill-down |
 | Sessions | Paginated browser with session detail |
-| Config | Redacted configuration preview for the selected source |
+| Config | Data sources, a redacted configuration preview for the selected source, pricing aliases, and assistant providers |
 
 Sessions and daily entries drill down into individual messages.
 
-Two capabilities are web-only by design: the [pricing-alias editor](#pricing-aliases), which lives on the Config surface, and the optional floating [analytics assistant](#analytics-assistant-web-only). The TUI stays fully local and never constructs an outbound LLM client.
+The TUI covers Overview, Daily, Projects, Tools, Models, and Sessions as summary tables, plus a Quotas tab, from the same data. Everything that audits rather than monitors is web-only by design: message and session drill-downs, project detail, request accounting, the Config surface with its [pricing-alias editor](#pricing-aliases), and the optional [analytics assistant](#analytics-assistant-web-only). The TUI never constructs an outbound LLM client; its only network use is the provider quota lookup (Kimi Code and MiniMax, when configured) that the web dashboard makes too.
 
 ## Building from source
 

@@ -10,120 +10,160 @@ import (
 	"opencode-dashboard/internal/stats"
 )
 
-func renderDaily(s styles, width, height int, daily stats.DailyStats, period string, metric dailyMetric, loading bool, cursor int) string {
-	if loading {
-		return s.EmptyState.Render("Loading period data...")
-	}
-	if len(daily.Days) == 0 {
-		empty := s.EmptyState.Render("No daily activity is available yet.")
-		if disclosure := renderKimiAccountingDisclosure(s, daily.RequestAccounting); disclosure != "" {
-			return joinLines(empty, "", disclosure)
-		}
-		return empty
-	}
+// Daily row geometry: "> " gutter, date, trend glyph, bar, value, and as many
+// of the other metrics as the terminal has room for beside a readable bar.
+const (
+	dailyValueWidth     = 10 // "~$12345.67"
+	dailySecondaryWidth = 11 // "999.9k sess"
+	dailyBarMaxWidth    = 60 // keeps values next to their bars on wide terminals
+	dailyBarMinWidth    = 30 // the bar keeps at least this much before a column is added
+	dailySecondaryFrom  = 70
+	dailyKPIRowsFrom    = 24
+)
 
+// dailyRowsBudget is how many day rows fit under the heading (and over the
+// footer and legend) of a Daily tab of this size.
+func dailyRowsBudget(width, height int, legend bool) (rows int, showKPI, showFooter bool) {
+	rows = height - 3 // title, summary, separator
+	if showKPI = height >= dailyKPIRowsFrom && width >= 80; showKPI {
+		rows -= 4 // three card rows + separator
+	}
+	if showFooter = rows >= 7; showFooter {
+		rows -= 2 // separator + selected-day row
+	}
+	if legend && rows >= 7 {
+		rows -= 2 // separator + legend row
+	}
+	return max(rows, 1), showKPI, showFooter
+}
+
+// renderDaily renders the per-day (or per-hour) series for the selected
+// source. cursor selects a row; a negative cursor follows the latest bucket.
+func renderDaily(s styles, width, height int, daily stats.DailyStats, period string, metric dailyMetric, cursor int) []string {
 	isHourly := daily.Granularity == stats.GranularityHour
-
-	maxValue := 0.0
-	for _, day := range daily.Days {
-		value := dailyMetricValue(day, metric)
-		if value > maxValue {
-			maxValue = value
-		}
-	}
-
-	barWidth := calculateDailyBarWidth(width)
-	showSecondary := width >= 70
-	showFullSummary := width >= 80
-	showFullFooter := width >= 60
-	var periodLabel string
-	if isHourly {
-		periodLabel = "hourly distribution"
-	} else {
-		periodLabel = period
-	}
 	metricLabel := renderDailyMetricLabel(metric)
 	if daily.SourceID == "codex" && metric == dailyMetricCost {
 		metricLabel = "API cost estimate (USD)"
 	}
-	lines := []string{
-		s.PanelTitle.Render(fmt.Sprintf("Daily activity • %s • %s", periodLabel, metricLabel)),
-		s.Muted.Render(renderDailySummary(daily, metric, isHourly, showFullSummary)),
+	heading := "Daily activity"
+	if isHourly {
+		heading = "Hourly activity"
 	}
-	if disclosure := renderKimiAccountingDisclosure(s, daily.RequestAccounting); disclosure != "" {
-		lines = append(lines, disclosure)
+	title := s.PanelTitle.Render(truncateWithEllipsis(fmt.Sprintf("%s • %s • %s", heading, period, metricLabel), width))
+	if len(daily.Days) == 0 {
+		return []string{title, "", s.Muted.Render("No activity in this range.")}
+	}
+	if cursor < 0 || cursor >= len(daily.Days) {
+		cursor = len(daily.Days) - 1
 	}
 
-	// KPI cards row
-	if len(daily.Days) > 0 && width >= 80 {
-		total := 0.0
-		peakValue := 0.0
-		peakDay := daily.Days[0]
-		for i, day := range daily.Days {
-			val := dailyMetricValue(day, metric)
-			total += val
-			if i == 0 || val > peakValue {
-				peakValue = val
-				peakDay = day
+	total, peakValue, maxValue := 0.0, 0.0, 0.0
+	peakDay := daily.Days[0]
+	for i, day := range daily.Days {
+		value := dailyMetricValue(day, metric)
+		total += value
+		if i == 0 || value > peakValue {
+			peakValue, peakDay = value, day
+		}
+		maxValue = max(maxValue, value)
+	}
+
+	// Hourly series spanning several dates need the day to stay unambiguous.
+	multiDayHours := isHourly && len(daily.Days[0].Date) >= 10 && len(daily.Days[len(daily.Days)-1].Date) >= 10 &&
+		daily.Days[0].Date[:10] != daily.Days[len(daily.Days)-1].Date[:10]
+	dateLabel := func(date string) string {
+		if multiDayHours && len(date) >= 13 {
+			return date[8:10] + " " + date[11:13] + "h"
+		}
+		return renderDateLabel(date, isHourly)
+	}
+	dateWidth := lipgloss.Width(dateLabel(daily.Days[0].Date))
+
+	// The other metrics ride along as extra columns while the bar stays
+	// readable; the first one appears from dailySecondaryFrom columns.
+	barWidth := width - tableRowPrefix - dateWidth - 1 - 1 - 1 - 1 - dailyValueWidth
+	secondaries := 0
+	if width >= dailySecondaryFrom {
+		secondaries = clamp((barWidth-dailyBarMinWidth)/(1+dailySecondaryWidth), 1, len(dailySecondaryOrder)-1)
+	}
+	barWidth = clamp(barWidth-secondaries*(1+dailySecondaryWidth), 4, dailyBarMaxWidth)
+
+	// The legend explains the cost markers on screen. Cost shown as the bars'
+	// metric carries every marker; as an extra column it is plain text, where
+	// only the "~" of an estimate needs explaining.
+	costSeen := map[stats.CostStatus]bool{}
+	costColumn := false
+	for _, other := range dailySecondaryMetrics(metric, secondaries) {
+		costColumn = costColumn || other == dailyMetricCost
+	}
+	if metric == dailyMetricCost || costColumn {
+		for _, day := range daily.Days {
+			status := resolveCostStatus(day.CostStatus, day.CostProvenance)
+			if metric == dailyMetricCost || status == stats.CostApproximate || status == stats.CostEstimatedAPIEquivalent {
+				costSeen[status] = true
 			}
 		}
-		avg := total / float64(len(daily.Days))
-		totalValue := renderDailyMetricValueWithProvenance(metric, total, daily.CostStatus, daily.CostProvenance, true)
-		avgValue := renderDailyMetricValueWithProvenance(metric, avg, daily.CostStatus, daily.CostProvenance, true)
-		peakDisplay := renderDailyMetricValueWithProvenance(metric, peakValue, peakDay.CostStatus, peakDay.CostProvenance, true)
-		cardWidth := max((width-8)/4, 18)
-		dailyKPI := lipgloss.JoinHorizontal(lipgloss.Top,
-			compactMetricCard(s, "Total", totalValue, "", cardWidth),
-			compactMetricCard(s, "Avg/day", avgValue, "", cardWidth),
-			compactMetricCard(s, "Peak", peakDisplay, "", cardWidth),
-			compactMetricCard(s, "Days", formatInt(int64(len(daily.Days))), "", cardWidth),
-		)
-		lines = append(lines, dailyKPI)
+	}
+	legend := provenanceLegendFor(s, width, costSeen)
+
+	rowBudget, showKPI, showFooter := dailyRowsBudget(width, height, legend != "")
+	blocks := []block{{lines: []string{
+		title,
+		s.Muted.Render(truncateWithEllipsis(renderDailySummary(daily, metric, isHourly, width >= 80, showKPI), width)),
+	}}}
+	if showKPI {
+		avgLabel, bucketLabel := "Avg/day", "Days"
+		if isHourly {
+			avgLabel, bucketLabel = "Avg/hour", "Hours"
+		}
+		blocks = append(blocks, block{drop: 2, lines: renderKPIs(s, width, true, []kpi{
+			{"Total", renderDailyMetricValueWithProvenance(metric, total, daily.CostStatus, daily.CostProvenance, true)},
+			{avgLabel, renderDailyMetricValueWithProvenance(metric, total/float64(len(daily.Days)), daily.CostStatus, daily.CostProvenance, true)},
+			{"Peak", renderDailyMetricValueWithProvenance(metric, peakValue, peakDay.CostStatus, peakDay.CostProvenance, true)},
+			{bucketLabel, formatInt(int64(len(daily.Days)))},
+		})})
 	}
 
-	lines = append(lines, "")
-
-	maxRows := max(height-5, 5)
-	start := max(len(daily.Days)-maxRows, 0)
-	visible := daily.Days[start:]
-	for i, day := range visible {
+	start, end := tableWindow(len(daily.Days), cursor, rowBudget)
+	rows := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		day := daily.Days[i]
 		value := dailyMetricValue(day, metric)
 		bar := asciiBar(value, maxValue, barWidth)
 		if bar == "" {
 			bar = strings.Repeat("·", min(3, barWidth))
 		}
-
-		trend := renderDailyTrendGlyph(s, visible, i, metric)
-		primaryStr := renderDailyMetricValue(metric, value, true)
+		primary := renderDailyMetricValue(metric, value, true)
 		if metric == dailyMetricCost {
-			primaryStr = formatMoneyProv(s, value, day.CostStatus, day.CostProvenance, true)
+			primary = formatMoneyProv(s, value, day.CostStatus, day.CostProvenance, true)
 		}
-		primary := padLeft(primaryStr, 8)
-		dateLabel := renderDateLabel(day.Date, isHourly)
-
-		actualIndex := start + i
-		isSelected := actualIndex == cursor
-
-		if showSecondary {
-			secondary := s.Muted.Render(renderDailySecondary(day, metric))
-			rowText := fmt.Sprintf("%s %s %s %s %s", dateLabel, trend, padRight(s.Accent.Render(bar), barWidth), primary, secondary)
-			if isSelected {
-				lines = append(lines, s.TableRowActive.Render("> "+rowText))
-			} else {
-				lines = append(lines, s.TableRow.Render("  "+rowText))
-			}
+		rowText := fmt.Sprintf("%s %s %s %s",
+			padRight(dateLabel(day.Date), dateWidth),
+			renderDailyTrendGlyph(s, daily.Days, i, metric),
+			padRight(s.Accent.Render(bar), barWidth),
+			padLeft(primary, dailyValueWidth))
+		for _, value := range renderDailySecondaries(day, metric, secondaries) {
+			rowText += " " + s.Muted.Render(padLeft(value, dailySecondaryWidth))
+		}
+		if i == cursor {
+			rows = append(rows, s.TableRowActive.Render("> "+rowText))
 		} else {
-			rowText := fmt.Sprintf("%s %s %s %s", dateLabel, trend, padRight(s.Accent.Render(bar), barWidth), primary)
-			if isSelected {
-				lines = append(lines, s.TableRowActive.Render("> "+rowText))
-			} else {
-				lines = append(lines, s.TableRow.Render("  "+rowText))
-			}
+			rows = append(rows, s.TableRow.Render("  "+rowText))
 		}
 	}
+	blocks = append(blocks, block{lines: rows, min: 1})
 
-	lines = append(lines, "", s.Muted.Render(renderDailyFooter(daily, isHourly, showFullFooter)))
-	return joinLines(lines...)
+	if showFooter {
+		footer := renderDailyFooter(daily.Days[cursor], isHourly, width >= 60)
+		if note := windowNote(len(daily.Days), cursor, rowBudget); note != "" {
+			footer += " • " + note
+		}
+		blocks = append(blocks, block{drop: 1, lines: []string{s.Muted.Render(truncateWithEllipsis(footer, width))}})
+	}
+	if legend != "" {
+		blocks = append(blocks, block{drop: 3, lines: []string{legend}})
+	}
+	return stackBlocks(height, blocks...)
 }
 
 func renderDateLabel(date string, isHourly bool) string {
@@ -188,7 +228,10 @@ func renderDailyMetricValueWithProvenance(metric dailyMetric, value float64, sta
 	return renderDailyMetricValue(metric, value, compact)
 }
 
-func renderDailySummary(daily stats.DailyStats, metric dailyMetric, isHourly bool, full bool) string {
+// renderDailySummary is the one-line digest under the Daily title. cards says
+// the headline cards are on screen: the line then leaves the totals to them
+// and keeps what they do not show (the latest change, and when the peak was).
+func renderDailySummary(daily stats.DailyStats, metric dailyMetric, isHourly, full, cards bool) string {
 	if len(daily.Days) == 0 {
 		return ""
 	}
@@ -212,18 +255,15 @@ func renderDailySummary(daily stats.DailyStats, metric dailyMetric, isHourly boo
 		peakLabel = "Peak hour"
 	}
 
-	if !full {
-		return fmt.Sprintf(
-			"Total %s • %s %s",
-			renderDailyMetricValueWithProvenance(metric, total, daily.CostStatus, daily.CostProvenance, true),
-			avgLabel,
-			renderDailyMetricValueWithProvenance(metric, total/float64(len(daily.Days)), daily.CostStatus, daily.CostProvenance, true),
+	var parts []string
+	if !cards {
+		parts = append(parts,
+			fmt.Sprintf("Total %s", renderDailyMetricValueWithProvenance(metric, total, daily.CostStatus, daily.CostProvenance, true)),
+			fmt.Sprintf("%s %s", avgLabel, renderDailyMetricValueWithProvenance(metric, total/float64(len(daily.Days)), daily.CostStatus, daily.CostProvenance, true)),
 		)
-	}
-
-	parts := []string{
-		fmt.Sprintf("Total %s", renderDailyMetricValueWithProvenance(metric, total, daily.CostStatus, daily.CostProvenance, true)),
-		fmt.Sprintf("%s %s", avgLabel, renderDailyMetricValueWithProvenance(metric, total/float64(len(daily.Days)), daily.CostStatus, daily.CostProvenance, true)),
+		if !full {
+			return strings.Join(parts, " • ")
+		}
 	}
 
 	if len(daily.Days) > 1 {
@@ -234,46 +274,85 @@ func renderDailySummary(daily stats.DailyStats, metric dailyMetric, isHourly boo
 		parts = append(parts, fmt.Sprintf("Latest %s %s vs %s", latestLabel, renderDailyDelta(latest, previous, metric), previousLabel))
 	}
 
-	parts = append(parts, fmt.Sprintf("%s %s %s", peakLabel, renderDateLabel(peak.Date, isHourly), renderDailyMetricValueWithProvenance(metric, peakValue, peak.CostStatus, peak.CostProvenance, true)))
+	if cards {
+		parts = append(parts, fmt.Sprintf("%s on %s", peakLabel, renderDateLabel(peak.Date, isHourly)))
+	} else {
+		parts = append(parts, fmt.Sprintf("%s %s %s", peakLabel, renderDateLabel(peak.Date, isHourly), renderDailyMetricValueWithProvenance(metric, peakValue, peak.CostStatus, peak.CostProvenance, true)))
+	}
 	return strings.Join(parts, " • ")
 }
 
-func renderDailyFooter(daily stats.DailyStats, isHourly bool, full bool) string {
-	latest := daily.Days[len(daily.Days)-1]
-	latestLabel := renderDateLabel(latest.Date, isHourly)
-	latestCost := plainCostProv(latest.Cost, latest.CostStatus, latest.CostProvenance)
+// renderDailyFooter spells out every metric of the selected bucket, so the
+// cursor doubles as a one-row detail view.
+func renderDailyFooter(day stats.DayStats, isHourly bool, full bool) string {
+	label := renderDateLabel(day.Date, isHourly)
+	if isHourly && len(day.Date) >= 13 {
+		label = day.Date[5:10] + " " + day.Date[11:13] + "h"
+	}
+	cost := plainCostProv(day.Cost, day.CostStatus, day.CostProvenance)
 	if !full {
-		return fmt.Sprintf("%s • %s", latestLabel, latestCost)
+		return fmt.Sprintf("%s • %s", label, cost)
 	}
 	return fmt.Sprintf(
-		"Latest %s • %s • %s sessions • %s messages • %s requests • %s tokens",
-		latestLabel,
-		latestCost,
-		formatInt(latest.Sessions),
-		formatInt(latest.Messages),
-		formatInt(latest.Requests),
-		formatCompactInt(totalDayTokens(latest.Tokens)),
+		"%s • %s • %s sessions • %s messages • %s requests • %s tokens",
+		label,
+		cost,
+		formatInt(day.Sessions),
+		formatInt(day.Messages),
+		formatInt(day.Requests),
+		formatCompactInt(totalDayTokens(day.Tokens)),
 	)
 }
 
-func renderDailySecondary(day stats.DayStats, metric dailyMetric) string {
-	switch metric {
-	case dailyMetricSessions:
-		return plainCostProv(day.Cost, day.CostStatus, day.CostProvenance)
-	case dailyMetricMessages, dailyMetricRequests, dailyMetricTokens:
-		return padLeft(formatCompactInt(day.Sessions), 4) + " sess"
-	default:
-		return padLeft(formatCompactInt(day.Sessions), 4) + " sess"
+// dailySecondaryOrder is the order the other metrics join a Daily row in:
+// sessions first (cost when sessions is what the bars show).
+var dailySecondaryOrder = []dailyMetric{dailyMetricSessions, dailyMetricCost, dailyMetricMessages, dailyMetricRequests, dailyMetricTokens}
+
+// dailySecondaryMetrics returns the first n metrics other than the one the
+// bars show.
+func dailySecondaryMetrics(metric dailyMetric, n int) []dailyMetric {
+	out := make([]dailyMetric, 0, max(n, 0))
+	for _, other := range dailySecondaryOrder {
+		if len(out) >= n {
+			break
+		}
+		if other != metric {
+			out = append(out, other)
+		}
 	}
+	return out
 }
 
-func renderDailyTrendGlyph(s styles, visible []stats.DayStats, index int, metric dailyMetric) string {
-	if index == 0 {
+// renderDailySecondaries renders those metrics for one bucket, each labelled
+// so the row needs no column header.
+func renderDailySecondaries(day stats.DayStats, metric dailyMetric, n int) []string {
+	others := dailySecondaryMetrics(metric, n)
+	out := make([]string, 0, len(others))
+	for _, other := range others {
+		switch other {
+		case dailyMetricSessions:
+			out = append(out, formatCompactInt(day.Sessions)+" sess")
+		case dailyMetricCost:
+			out = append(out, plainCostProv(day.Cost, day.CostStatus, day.CostProvenance))
+		case dailyMetricMessages:
+			out = append(out, formatCompactInt(day.Messages)+" msgs")
+		case dailyMetricRequests:
+			out = append(out, formatCompactInt(day.Requests)+" reqs")
+		case dailyMetricTokens:
+			out = append(out, formatCompactInt(totalDayTokens(day.Tokens))+" tok")
+		}
+	}
+	return out
+}
+
+// renderDailyTrendGlyph compares a bucket with the one before it in the full
+// series (not just the visible window), so scrolling never changes a glyph.
+func renderDailyTrendGlyph(s styles, days []stats.DayStats, index int, metric dailyMetric) string {
+	if index <= 0 || index >= len(days) {
 		return s.Muted.Render("·")
 	}
-
-	current := dailyMetricValue(visible[index], metric)
-	previous := dailyMetricValue(visible[index-1], metric)
+	current := dailyMetricValue(days[index], metric)
+	previous := dailyMetricValue(days[index-1], metric)
 	switch {
 	case current > previous:
 		return s.Success.Render("↑")
@@ -289,12 +368,12 @@ func renderDailyDelta(current, previous stats.DayStats, metric dailyMetric) stri
 		return "Unknown"
 	}
 	delta := dailyMetricValue(current, metric) - dailyMetricValue(previous, metric)
-	status, provenance := mergeProcessingModeCost(current.CostStatus, current.CostProvenance, previous.CostStatus, previous.CostProvenance)
+	status := mergeCostStatus(resolveCostStatus(current.CostStatus, current.CostProvenance), resolveCostStatus(previous.CostStatus, previous.CostProvenance))
 	switch {
 	case delta > 0:
-		return "↑ " + renderDailyMetricValueWithProvenance(metric, delta, status, provenance, true)
+		return "↑ " + renderDailyMetricValueWithProvenance(metric, delta, status, nil, true)
 	case delta < 0:
-		return "↓ " + renderDailyMetricValueWithProvenance(metric, math.Abs(delta), status, provenance, true)
+		return "↓ " + renderDailyMetricValueWithProvenance(metric, math.Abs(delta), status, nil, true)
 	default:
 		return "→ flat"
 	}
@@ -302,14 +381,4 @@ func renderDailyDelta(current, previous stats.DayStats, metric dailyMetric) stri
 
 func totalDayTokens(tokens stats.TokenStats) int64 {
 	return totalTokenStats(tokens)
-}
-
-func calculateDailyBarWidth(width int) int {
-	showSecondary := width >= 70
-	layoutOverhead := 14
-	if showSecondary {
-		layoutOverhead = 22
-	}
-	minBarWidth := 8
-	return max(width-layoutOverhead, minBarWidth)
 }

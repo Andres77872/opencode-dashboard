@@ -56,8 +56,8 @@ duration from `10s` through `5m`; the older
 
 Authenticated discovery is required before Kimi or MiniMax models are offered;
 MiniMax accepts only the exact, case-sensitive `MiniMax-M3` ID. The launcher is
-always rendered. Without a valid selection it says **Set up assistant** and
-links to Config. Readiness is revision-keyed and invalidated by configuration
+always rendered, in the top bar. Without a valid selection it says **Set up
+assistant** and links to Config. Readiness is revision-keyed and invalidated by configuration
 changes; chat requests echo `selection_revision`, so stale tabs are rejected
 before provider work and refresh status rather than silently changing models.
 
@@ -453,6 +453,18 @@ separately. Persisting the assistant-history signing key alongside the
 conversations keeps restored answers replayable as signed history after a
 restart.
 
+A conversation's title starts as its first question and can be renamed; the
+title is the only editable field, because everything else in a session is the
+record of what was asked and answered. Titles are whitespace-normalized and
+capped at 80 characters by the store, and the response carries the stored form.
+One conversation or all of them can be deleted.
+
+The panel remembers which conversation was open (its ID only, in the browser's
+local storage) and restores it after a reload; an ID the store no longer has is
+forgotten. A turn that fails or is stopped is never saved. It stays in the open
+transcript with its reason and a retry, and it is left out of the history sent
+with the next question.
+
 Assistant history is **not migrated**. The store is a local convenience rather
 than a system of record, so a database written by a different schema version is
 rebuilt empty and the reset is logged at startup. A database that is not an
@@ -495,6 +507,12 @@ The web server exposes:
   `DELETE /api/v1/assistant/sessions/{id}` — list, restore, and delete saved
   conversations. Deleting a session removes its turns, messages, tool calls, and
   specialist runs.
+- `PATCH /api/v1/assistant/sessions/{id}` — rename a saved conversation. The
+  body is exactly `{"title": "…"}`; unknown fields, an empty title, and a
+  non-JSON content type are rejected, and the response is the stored
+  `{id, title}`.
+- `DELETE /api/v1/assistant/sessions` — delete every saved conversation and
+  return `{"deleted": n}`.
 
 All assistant responses use `Cache-Control: no-store`. Assistant requests
 accept the exact dashboard origin (including LAN addresses when `web --host`

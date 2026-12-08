@@ -2,14 +2,16 @@ package tui
 
 type tabID int
 
+// Tabs follow the web dashboard's navigation order so both front ends read the
+// same way. The constants index allTabs, so the two must stay in step.
 const (
 	tabOverview tabID = iota
 	tabDaily
-	tabModels
-	tabTools
 	tabProjects
+	tabTools
+	tabModels
 	tabSessions
-	tabConfig
+	tabQuotas
 )
 
 type tabDefinition struct {
@@ -22,20 +24,11 @@ type tabDefinition struct {
 var allTabs = []tabDefinition{
 	{ID: tabOverview, Index: 1, Label: "Overview", ShortLabel: "Over"},
 	{ID: tabDaily, Index: 2, Label: "Daily", ShortLabel: "Daily"},
-	{ID: tabModels, Index: 3, Label: "Models", ShortLabel: "Models"},
+	{ID: tabProjects, Index: 3, Label: "Projects", ShortLabel: "Proj"},
 	{ID: tabTools, Index: 4, Label: "Tools", ShortLabel: "Tools"},
-	{ID: tabProjects, Index: 5, Label: "Projects", ShortLabel: "Proj"},
+	{ID: tabModels, Index: 5, Label: "Models", ShortLabel: "Models"},
 	{ID: tabSessions, Index: 6, Label: "Sessions", ShortLabel: "Sess"},
-	{ID: tabConfig, Index: 7, Label: "Config", ShortLabel: "Cfg"},
-}
-
-func (t tabID) definition() tabDefinition {
-	for _, tab := range allTabs {
-		if tab.ID == t {
-			return tab
-		}
-	}
-	return allTabs[0]
+	{ID: tabQuotas, Index: 7, Label: "Quotas", ShortLabel: "Quota"},
 }
 
 func nextTab(current tabID) tabID {
@@ -63,9 +56,19 @@ func tabFromKey(key string) (tabID, bool) {
 	return tabOverview, false
 }
 
-func tabLabel(tab tabDefinition, width int) string {
-	if width >= 110 {
-		return tab.Label
+func tabLabel(tab tabDefinition, short bool) string {
+	if short {
+		return tab.ShortLabel
 	}
-	return tab.ShortLabel
+	return tab.Label
+}
+
+// tabIsTable reports whether a tab is a filterable/sortable table.
+func tabIsTable(tab tabID) bool {
+	switch tab {
+	case tabProjects, tabTools, tabModels, tabSessions:
+		return true
+	default:
+		return false
+	}
 }
