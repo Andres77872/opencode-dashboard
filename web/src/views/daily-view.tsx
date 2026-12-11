@@ -324,8 +324,8 @@ export function DailyView() {
           Showing the last loaded data. {error}
         </Notice>
       )}
-      {selectedSourceId === 'kimi_code' && data.request_accounting && isIncompleteRequestAccounting(data.request_accounting) && (
-        <Notice tone="warning" title="Kimi usage evidence has gaps">{requestAccountingDisclosure(data.request_accounting)}</Notice>
+      {data.request_accounting && isIncompleteRequestAccounting(data.request_accounting) && (
+        <Notice tone="warning" title={`${selectedSourceId === 'kimi_code' ? 'Kimi' : sourceLabel} usage evidence has gaps`}>{requestAccountingDisclosure(data.request_accounting)}</Notice>
       )}
 
       <StatGrid>

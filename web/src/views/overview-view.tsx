@@ -246,7 +246,9 @@ export function OverviewView() {
 
   const totalTokens = getTokenTotal(data.token_distribution)
   const activeSources = data.sources.filter((s) => s.overview.sessions > 0 || s.overview.messages > 0 || s.overview.requests > 0).length
-  const kimiAccounting = data.sources.find((source) => source.source_id === 'kimi_code')?.overview.request_accounting
+  const incompleteAccountingSources = data.sources.filter((source) =>
+    source.overview.request_accounting && isIncompleteRequestAccounting(source.overview.request_accounting),
+  )
   const breakdown = getTokenBreakdownItems(data.token_distribution)
   const partialSources = Array.from(new Set((data.partial_errors ?? []).map((item) => labelFor(item.source_id))))
 
@@ -338,9 +340,15 @@ export function OverviewView() {
           The last hours could not be read from the raw source, so they may show as zero. Older consolidated data is unaffected — refresh to retry.
         </Notice>
       ))}
-      {kimiAccounting && isIncompleteRequestAccounting(kimiAccounting) && (
-        <Notice tone="warning" title="Kimi usage evidence has gaps">{requestAccountingDisclosure(kimiAccounting)}</Notice>
-      )}
+      {incompleteAccountingSources.map((source) => (
+        <Notice
+          key={`accounting-${source.source_id}`}
+          tone="warning"
+          title={`${source.source_id === 'kimi_code' ? 'Kimi' : labelFor(source.source_id)} usage evidence has gaps`}
+        >
+          {requestAccountingDisclosure(source.overview.request_accounting!)}
+        </Notice>
+      ))}
       {grouping === 'model' && currentModelUsage?.errors.map((e) => (
         <Notice key={`model-${e.source_id}`} tone="warning" title={`${labelFor(e.source_id)} model usage is unavailable`}>{e.message}</Notice>
       ))}

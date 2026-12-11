@@ -51,7 +51,8 @@ func TestSourceToggleAPIAndDisabledQueries(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Sources) != 6 || list.SourcesRevision != 6 {
+	wantCount := len(source.KnownIDs())
+	if len(list.Sources) != wantCount || list.SourcesRevision != int64(wantCount) {
 		t.Fatalf("source list: %+v", list)
 	}
 	for _, info := range list.Sources {

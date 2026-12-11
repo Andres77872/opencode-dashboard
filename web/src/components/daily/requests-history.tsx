@@ -130,7 +130,7 @@ export function RequestsHistory({ period, sourceLabel, history }: RequestsHistor
           } satisfies Column<MessageEntry>,
         ]
       : []),
-    ...(selectedSourceId === 'kimi_code'
+    ...(selectedSourceId === 'kimi_code' || selectedSourceId === 'pi' || rows.some((m) => m.role === 'assistant' && m.usage_status && m.usage_status !== 'recorded')
       ? [
           {
             key: 'usage_status',
@@ -146,7 +146,7 @@ export function RequestsHistory({ period, sourceLabel, history }: RequestsHistor
       numeric: true,
       sortable: true,
       render: (m) => {
-        if (m.usage_status === 'unavailable') return <span title={usageUnavailableReasonDetail(m.usage_unavailable_reason)} style={FAINT}>Unavailable</span>
+        if (m.usage_status === 'unavailable') return <span title={usageUnavailableReasonDetail(m.usage_unavailable_reason, sourceLabel)} style={FAINT}>Unavailable</span>
         const tokens = m.tokens ? getTokenTotal(m.tokens) : 0
         return tokens > 0 ? <span title={`${formatInteger(tokens)} tokens`}>{formatTokenCount(tokens)}</span> : <span style={FAINT}>—</span>
       },

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"opencode-dashboard/internal/config"
 	"opencode-dashboard/internal/source"
 )
 
@@ -19,7 +20,26 @@ const (
 	fingerprintDataSeparator = ":data="
 )
 
+type piSessionDirProvider interface {
+	SessionDir() string
+}
+
+func sourceFingerprintFor(ctx context.Context, src source.Source, info source.SourceInfo) (string, error) {
+	if info.ID == source.SourcePi {
+		if provider, ok := src.(piSessionDirProvider); ok {
+			if sessionDir := strings.TrimSpace(provider.SessionDir()); sessionDir != "" {
+				return sourceFingerprintWithSessionDir(ctx, info, sessionDir)
+			}
+		}
+	}
+	return sourceFingerprint(ctx, info)
+}
+
 func sourceFingerprint(ctx context.Context, info source.SourceInfo) (string, error) {
+	return sourceFingerprintWithSessionDir(ctx, info, "")
+}
+
+func sourceFingerprintWithSessionDir(ctx context.Context, info source.SourceInfo, explicitPiSessionDir string) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "v=%d\nid=%s\nkind=%s\npath=%s\npricing_snapshot=%s\n", dataVersion, info.ID, info.Kind, info.Path, info.CostPolicy.PricingSnapshotID)
 
@@ -62,6 +82,10 @@ func sourceFingerprint(ctx context.Context, info source.SourceInfo) (string, err
 			}
 			return strings.HasSuffix(d.Name(), ".db") || strings.HasSuffix(d.Name(), ".db-wal"), nil
 		}); err != nil {
+			return "", err
+		}
+	case source.SourcePi:
+		if err := hashPiFiles(ctx, h, info.Path, explicitPiSessionDir); err != nil {
 			return "", err
 		}
 	default:
@@ -278,6 +302,29 @@ func hashQwenFiles(ctx context.Context, h hashWriter, home string) error {
 		return err
 	}
 	return hashFileIfExists(h, home, filepath.Join(home, "usage_record.jsonl"))
+}
+
+func hashPiFiles(ctx context.Context, h hashWriter, home, explicitSessionDir string) error {
+	// Include settings.json so changes to sessionDir invalidate the fingerprint.
+	// auth.json is deliberately never statted or hashed.
+	if err := hashFileIfExists(h, home, filepath.Join(home, "settings.json")); err != nil {
+		return err
+	}
+	sessionRoot := strings.TrimSpace(explicitSessionDir)
+	if sessionRoot == "" {
+		sessionRoot = config.ResolvePiSessionDir(home, "").Path
+	}
+	fmt.Fprintf(h, "pi_session_dir=%s\n", filepath.ToSlash(filepath.Clean(sessionRoot)))
+	return hashWalk(ctx, h, sessionRoot, func(path string, d os.DirEntry) (bool, error) {
+		if d.IsDir() {
+			switch strings.ToLower(d.Name()) {
+			case ".tmp", "tmp", "cache":
+				return false, filepath.SkipDir
+			}
+			return false, nil
+		}
+		return strings.EqualFold(filepath.Ext(d.Name()), ".jsonl"), nil
+	})
 }
 
 func hashWalk(ctx context.Context, h hashWriter, root string, include func(string, os.DirEntry) (bool, error)) error {

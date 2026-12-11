@@ -44,16 +44,16 @@ export function usageUnavailableReasonLabel(reason?: UsageUnavailableReason): st
   }
 }
 
-export function usageUnavailableReasonDetail(reason?: UsageUnavailableReason): string {
+export function usageUnavailableReasonDetail(reason?: UsageUnavailableReason, sourceLabel = 'This source'): string {
   switch (reason) {
     case 'cancelled':
-      return 'Kimi persisted a cancellation for this outbound request but no token usage evidence.'
+      return `${sourceLabel} persisted a cancellation for this outbound request but no token usage evidence.`
     case 'interrupted':
-      return 'Kimi’s persisted log ended while this outbound request was still open; this does not prove that the process crashed.'
+      return `${sourceLabel}’s persisted log ended while this outbound request was still open; this does not prove that the process crashed.`
     case 'failed':
-      return 'A later request for the same turn step superseded this attempt without persisted token usage.'
+      return `${sourceLabel} recorded a failed or superseded attempt without persisted token usage.`
     default:
-      return 'Kimi persisted this outbound request but no terminal usage evidence explains the gap.'
+      return `${sourceLabel} persisted this outbound request but no terminal usage evidence explains the gap.`
   }
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,15 +9,18 @@ import (
 )
 
 const (
-	EnvDBPath          = "OPENCODE_DASHBOARD_DB"
-	EnvCacheDBPath     = "OPENCODE_DASHBOARD_CACHE_DB"
-	EnvClaudeConfigDir = "CLAUDE_CONFIG_DIR"
-	EnvCodexHome       = "OPENCODE_DASHBOARD_CODEX_HOME"
-	EnvKimiCodeHome    = "KIMI_CODE_HOME"
-	EnvQwenCodeHome    = "QWEN_CODE_HOME"
-	EnvAntigravityHome = "OPENCODE_DASHBOARD_ANTIGRAVITY_HOME"
-	EnvMiniMaxAPIKey   = "OPENCODE_DASHBOARD_MINIMAX_API_KEY"
-	EnvKimiAPIKey      = "OPENCODE_DASHBOARD_KIMI_API_KEY"
+	EnvDBPath           = "OPENCODE_DASHBOARD_DB"
+	EnvCacheDBPath      = "OPENCODE_DASHBOARD_CACHE_DB"
+	EnvClaudeConfigDir  = "CLAUDE_CONFIG_DIR"
+	EnvCodexHome        = "OPENCODE_DASHBOARD_CODEX_HOME"
+	EnvKimiCodeHome     = "KIMI_CODE_HOME"
+	EnvQwenCodeHome     = "QWEN_CODE_HOME"
+	EnvAntigravityHome  = "OPENCODE_DASHBOARD_ANTIGRAVITY_HOME"
+	EnvPiHome           = "OPENCODE_DASHBOARD_PI_HOME"
+	EnvPiCodingAgentDir = "PI_CODING_AGENT_DIR"
+	EnvPiSessionDir     = "PI_CODING_AGENT_SESSION_DIR"
+	EnvMiniMaxAPIKey    = "OPENCODE_DASHBOARD_MINIMAX_API_KEY"
+	EnvKimiAPIKey       = "OPENCODE_DASHBOARD_KIMI_API_KEY"
 
 	AppName          = "opencode"
 	DashboardAppName = "opencode-dashboard"
@@ -27,6 +31,7 @@ const (
 	SourceKimiCode    = "kimi_code"
 	SourceQwenCode    = "qwen_code"
 	SourceAntigravity = "antigravity"
+	SourcePi          = "pi"
 
 	DefaultDBName       = "opencode.db"
 	LatestChannelDBName = "opencode-latest.db"
@@ -43,6 +48,130 @@ type Config struct {
 	kimiHome        string
 	qwenHome        string
 	antigravityHome string
+	piHome          string
+	piSessionDir    string
+}
+
+func WithPiHome(path string) Option {
+	return func(c *Config) {
+		if path != "" {
+			c.piHome = path
+		}
+	}
+}
+
+func WithPiSessionDir(path string) Option {
+	return func(c *Config) {
+		if path != "" {
+			c.piSessionDir = path
+		}
+	}
+}
+
+func (c *Config) PiHome() string       { return ResolvePiHome(c.piHome).Path }
+func (c *Config) PiHomeSource() string { return ResolvePiHome(c.piHome).Source }
+func (c *Config) PiSessionDir() string {
+	return ResolvePiSessionDir(c.PiHome(), c.piSessionDir).Path
+}
+func (c *Config) PiSessionDirSource() string {
+	return ResolvePiSessionDir(c.PiHome(), c.piSessionDir).Source
+}
+
+func DefaultPiHomePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "."
+	}
+	return filepath.Join(home, ".pi", "agent")
+}
+
+func ResolvePiHome(flagHome string) PathSelection {
+	if trimmed := strings.TrimSpace(flagHome); trimmed != "" {
+		return PathSelection{Path: expandTildePath(trimmed), Source: "--pi-home"}
+	}
+	if envHome := strings.TrimSpace(os.Getenv(EnvPiHome)); envHome != "" {
+		return PathSelection{Path: expandTildePath(envHome), Source: EnvPiHome}
+	}
+	if envDir := strings.TrimSpace(os.Getenv(EnvPiCodingAgentDir)); envDir != "" {
+		return PathSelection{Path: expandTildePath(envDir), Source: EnvPiCodingAgentDir}
+	}
+	return PathSelection{Path: DefaultPiHomePath(), Source: "$HOME/.pi/agent"}
+}
+
+// ResolvePiSessionDir resolves Pi's session storage root in precedence order:
+// explicit flag > PI_CODING_AGENT_SESSION_DIR > absolute/tilde sessionDir in
+// <agentDir>/settings.json > default <agentDir>/sessions. Relative settings
+// values depend on each launch cwd and are intentionally ignored here.
+func ResolvePiSessionDir(agentDir, flagSessionDir string) PathSelection {
+	if trimmed := strings.TrimSpace(flagSessionDir); trimmed != "" {
+		return PathSelection{Path: expandTildePath(trimmed), Source: "--pi-session-dir"}
+	}
+	if envDir := strings.TrimSpace(os.Getenv(EnvPiSessionDir)); envDir != "" {
+		return PathSelection{Path: expandTildePath(envDir), Source: EnvPiSessionDir}
+	}
+	if agentDir == "" {
+		agentDir = DefaultPiHomePath()
+	}
+	if configured, ok := readPiSettingsSessionDir(agentDir); ok {
+		return PathSelection{Path: configured, Source: "settings.json sessionDir"}
+	}
+	return PathSelection{Path: filepath.Join(agentDir, "sessions"), Source: "default Pi sessions"}
+}
+
+// ReadPiSettingsRelativeSessionDir returns a raw relative sessionDir configured
+// in <agentDir>/settings.json when present, so discovery can surface a warning.
+func ReadPiSettingsRelativeSessionDir(agentDir string) string {
+	raw := readRawPiSettingsSessionDir(agentDir)
+	if raw == "" || filepath.IsAbs(raw) || isTildePath(raw) {
+		return ""
+	}
+	return raw
+}
+
+func readPiSettingsSessionDir(agentDir string) (string, bool) {
+	raw := readRawPiSettingsSessionDir(agentDir)
+	if raw == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(raw) && !isTildePath(raw) {
+		return "", false
+	}
+	return expandTildePath(raw), true
+}
+
+func readRawPiSettingsSessionDir(agentDir string) string {
+	if agentDir == "" {
+		return ""
+	}
+	content, err := os.ReadFile(filepath.Join(agentDir, "settings.json"))
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		SessionDir string `json:"sessionDir"`
+	}
+	if err := json.Unmarshal(content, &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.SessionDir)
+}
+
+func isTildePath(path string) bool {
+	return path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, "~\\")
+}
+
+func expandTildePath(path string) string {
+	if !isTildePath(path) {
+		return filepath.Clean(path)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Clean(path)
+	}
+	if path == "~" {
+		return filepath.Clean(home)
+	}
+	return filepath.Clean(filepath.Join(home, path[2:]))
 }
 
 func WithAntigravityHome(path string) Option { return func(c *Config) { c.antigravityHome = path } }

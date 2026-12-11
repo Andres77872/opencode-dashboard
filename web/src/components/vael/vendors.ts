@@ -20,6 +20,7 @@ export const VENDORS: Record<SourceID, VendorMeta> = {
   codex: { id: 'codex', name: 'Codex', short: 'Codex', mono: 'Cx', color: 'var(--vendor-codex)' },
   kimi_code: { id: 'kimi_code', name: 'Kimi Code', short: 'Kimi', mono: 'K', color: 'var(--vendor-kimi)' },
   qwen_code: { id: 'qwen_code', name: 'Qwen Code', short: 'Qwen', mono: 'Q', color: 'var(--vendor-qwen)' },
+  pi: { id: 'pi', name: 'Pi', short: 'Pi', mono: 'π', color: 'var(--vendor-pi)' },
 }
 
 export function vendorMeta(id?: SourceID): VendorMeta {

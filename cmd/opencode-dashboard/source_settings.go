@@ -11,6 +11,7 @@ import (
 	"opencode-dashboard/internal/source/codex"
 	"opencode-dashboard/internal/source/kimicode"
 	opencodesource "opencode-dashboard/internal/source/opencode"
+	pisource "opencode-dashboard/internal/source/pi"
 	"opencode-dashboard/internal/source/qwencode"
 	"opencode-dashboard/internal/store"
 )
@@ -28,7 +29,8 @@ func buildConfiguredRegistry(cache *cacheRuntime, st *store.Store, selection dbS
 	if extra.pricingRates != nil {
 		rates = extra.pricingRates
 	}
-	kimi, qwen, ag := config.ResolveKimiHome(""), config.ResolveQwenHome(""), config.ResolveAntigravityHome("")
+	kimi, qwen, ag, piSel := config.ResolveKimiHome(""), config.ResolveQwenHome(""), config.ResolveAntigravityHome(""), config.ResolvePiHome("")
+	piSessionDir := ""
 	if extra.kimi != nil {
 		kimi = extra.kimi.selection
 	}
@@ -37,6 +39,12 @@ func buildConfiguredRegistry(cache *cacheRuntime, st *store.Store, selection dbS
 	}
 	if extra.antigravity != nil {
 		ag = extra.antigravity.selection
+	}
+	if extra.pi != nil {
+		if extra.pi.selection.Path != "" {
+			piSel = extra.pi.selection
+		}
+		piSessionDir = extra.pi.explicitSessionDir
 	}
 	openSrc := opencodesource.NewLazy(selection.Path, selection.Source)
 	if st != nil {
@@ -47,9 +55,10 @@ func buildConfiguredRegistry(cache *cacheRuntime, st *store.Store, selection dbS
 		codex.New(codex.Options{CodexHome: codexHome.Path, PathSource: codexHome.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
 		kimicode.New(kimicode.Options{KimiHome: kimi.Path, PathSource: kimi.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
 		qwencode.New(qwencode.Options{QwenHome: qwen.Path, PathSource: qwen.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
-		antigravity.New(antigravity.Options{Home: ag.Path, PathSource: ag.Source, PricingAliases: extra.pricingAliases, PricingRates: rates})}
-	names := []string{"OpenCode", "Claude Code", "Codex", "Kimi Code", "Qwen Code", "Antigravity"}
-	paths := []config.PathSelection{{Path: selection.Path, Source: selection.Source}, claude, codexHome, kimi, qwen, ag}
+		antigravity.New(antigravity.Options{Home: ag.Path, PathSource: ag.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
+		pisource.New(pisource.Options{PiHome: piSel.Path, PathSource: piSel.Source, SessionDir: piSessionDir, PricingAliases: extra.pricingAliases, PricingRates: rates})}
+	names := []string{"OpenCode", "Claude Code", "Codex", "Kimi Code", "Qwen Code", "Antigravity", "Pi"}
+	paths := []config.PathSelection{{Path: selection.Path, Source: selection.Source}, claude, codexHome, kimi, qwen, ag, piSel}
 	for i, id := range source.KnownIDs() {
 		kind := "jsonl"
 		if id == source.SourceOpenCode || id == source.SourceAntigravity {

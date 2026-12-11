@@ -24,6 +24,66 @@ func TestAntigravityHomePrecedence(t *testing.T) {
 	}
 }
 
+func TestPiHomeAndSessionDirPrecedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(EnvPiHome, "/synthetic/dashboard-pi")
+	t.Setenv(EnvPiCodingAgentDir, "~/custom-pi-agent")
+	t.Setenv(EnvPiSessionDir, "")
+
+	if got := ResolvePiHome("/synthetic/flag-pi"); got.Path != "/synthetic/flag-pi" || got.Source != "--pi-home" {
+		t.Fatalf("flag precedence: %+v", got)
+	}
+	if got := ResolvePiHome(""); got.Path != "/synthetic/dashboard-pi" || got.Source != EnvPiHome {
+		t.Fatalf("OPENCODE_DASHBOARD_PI_HOME precedence: %+v", got)
+	}
+
+	t.Setenv(EnvPiHome, "")
+	if got := ResolvePiHome(""); got.Path != filepath.Join(home, "custom-pi-agent") || got.Source != EnvPiCodingAgentDir {
+		t.Fatalf("PI_CODING_AGENT_DIR precedence with tilde: %+v", got)
+	}
+
+	t.Setenv(EnvPiCodingAgentDir, "")
+	if got := ResolvePiHome(""); got.Path != filepath.Join(home, ".pi", "agent") || got.Source != "$HOME/.pi/agent" {
+		t.Fatalf("default Pi home: %+v", got)
+	}
+
+	agentDir := filepath.Join(home, "agent-with-settings")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"sessionDir":"~/pi-sessions-custom"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolvePiSessionDir(agentDir, ""); got.Path != filepath.Join(home, "pi-sessions-custom") || got.Source != "settings.json sessionDir" {
+		t.Fatalf("settings.json tilde sessionDir: %+v", got)
+	}
+
+	t.Setenv(EnvPiSessionDir, "/synthetic/env-sessions")
+	if got := ResolvePiSessionDir(agentDir, ""); got.Path != "/synthetic/env-sessions" || got.Source != EnvPiSessionDir {
+		t.Fatalf("PI_CODING_AGENT_SESSION_DIR precedence: %+v", got)
+	}
+	if got := ResolvePiSessionDir(agentDir, "/synthetic/flag-sessions"); got.Path != "/synthetic/flag-sessions" || got.Source != "--pi-session-dir" {
+		t.Fatalf("--pi-session-dir precedence: %+v", got)
+	}
+
+	t.Setenv(EnvPiSessionDir, "")
+	if err := os.WriteFile(filepath.Join(agentDir, "settings.json"), []byte(`{"sessionDir":"relative/sessions"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolvePiSessionDir(agentDir, ""); got.Path != filepath.Join(agentDir, "sessions") || got.Source != "default Pi sessions" {
+		t.Fatalf("relative sessionDir should fall back to default: %+v", got)
+	}
+	if rel := ReadPiSettingsRelativeSessionDir(agentDir); rel != "relative/sessions" {
+		t.Fatalf("ReadPiSettingsRelativeSessionDir = %q, want relative/sessions", rel)
+	}
+
+	cfg := New(WithPiHome(agentDir), WithPiSessionDir("/synthetic/flag-sessions"))
+	if cfg.PiHome() != agentDir || cfg.PiSessionDir() != "/synthetic/flag-sessions" {
+		t.Fatalf("Config Pi accessors = %q / %q", cfg.PiHome(), cfg.PiSessionDir())
+	}
+}
+
 func TestSourceDefaultsToOpenCode(t *testing.T) {
 	cfg := New()
 

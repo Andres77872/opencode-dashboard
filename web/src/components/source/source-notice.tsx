@@ -23,7 +23,10 @@ function kindLabel(kind: string | undefined) {
 }
 
 function dataLayoutLabel(layout: string) {
-  return layout === 'antigravity-sqlite-pb-v1' ? 'Antigravity conversations' : layout === 'opencode-v2' ? 'OpenCode 2 schema' : layout
+  if (layout === 'antigravity-sqlite-pb-v1') return 'Antigravity conversations'
+  if (layout === 'opencode-v2') return 'OpenCode 2 schema'
+  if (layout === 'pi-jsonl-tree-v3') return 'Pi tree sessions (JSONL)'
+  return layout
 }
 
 /** What the reader needs to know about a cost figure before trusting it. */

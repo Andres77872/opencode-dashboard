@@ -15,11 +15,12 @@ const (
 	SourceKimiCode    SourceID = "kimi_code"
 	SourceQwenCode    SourceID = "qwen_code"
 	SourceAntigravity SourceID = "antigravity"
+	SourcePi          SourceID = "pi"
 )
 
 // KnownIDs is the stable presentation order, including sources without data.
 func KnownIDs() []SourceID {
-	return []SourceID{SourceOpenCode, SourceClaudeCode, SourceCodex, SourceKimiCode, SourceQwenCode, SourceAntigravity}
+	return []SourceID{SourceOpenCode, SourceClaudeCode, SourceCodex, SourceKimiCode, SourceQwenCode, SourceAntigravity, SourcePi}
 }
 
 func IsKnown(id SourceID) bool {

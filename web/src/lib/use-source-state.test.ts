@@ -45,6 +45,18 @@ test('provides generic pending source metadata for transcript-backed sources', (
   assert.equal(qwen?.privacy?.redaction, true)
   assert.equal(qwen?.cost_policy?.status, 'estimated_api_equivalent')
   assert.match(qwen?.cost_policy?.note ?? '', /not actual coding-plan or token plan spend/i)
+
+  const pi = getPendingSourceInfo('pi')
+  assert.equal(pi?.id, 'pi')
+  assert.equal(pi?.label, 'Pi')
+  assert.equal(pi?.available, false)
+  assert.equal(pi?.kind, 'jsonl')
+  assert.equal(pi?.read_only, true)
+  assert.equal(pi?.local_only, true)
+  assert.equal(pi?.privacy?.plaintext_transcripts, true)
+  assert.equal(pi?.privacy?.redaction, true)
+  assert.equal(pi?.cost_policy?.status, 'mixed')
+  assert.match(pi?.cost_policy?.note ?? '', /local session logs/i)
 })
 
 test('does not fabricate pending metadata for OpenCode', () => {

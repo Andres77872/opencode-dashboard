@@ -122,6 +122,32 @@ const PENDING_SOURCE_INFO: Partial<Record<SourceID, SourceInfo>> = {
       redaction: true,
     },
   },
+  pi: {
+    id: 'pi',
+    label: 'Pi',
+    kind: 'jsonl',
+    available: false,
+    default: false,
+    read_only: true,
+    local_only: true,
+    capabilities: [],
+    warnings: ['Pi session transcripts are plaintext local files and may contain sensitive prompt, reasoning, path, and tool-output content.'],
+    diagnostics: {
+      status: 'unavailable',
+      reason: 'Pi source is not registered by this backend yet.',
+    },
+    cost_policy: {
+      status: 'mixed',
+      currency: 'USD',
+      note: 'Pi usage and costs are computed strictly from local session logs; subscription providers are labeled as API-equivalent estimates rather than billed subscription spend.',
+    },
+    privacy: {
+      plaintext_transcripts: true,
+      read_only: true,
+      local_only: true,
+      redaction: true,
+    },
+  },
 }
 
 export function getPendingSourceInfo(sourceId: SourceID): SourceInfo | null {
@@ -148,9 +174,17 @@ function getSourceStateError(rawSourceParam: string | null, requestedSourceId: S
   }
 
   if (!sourceInfo) {
-    if (requestedSourceId === 'claude_code' || requestedSourceId === 'codex' || requestedSourceId === 'kimi_code' || requestedSourceId === 'qwen_code') {
+    if (requestedSourceId === 'claude_code' || requestedSourceId === 'codex' || requestedSourceId === 'kimi_code' || requestedSourceId === 'qwen_code' || requestedSourceId === 'pi') {
       const label =
-        requestedSourceId === 'codex' ? 'Codex' : requestedSourceId === 'kimi_code' ? 'Kimi Code' : requestedSourceId === 'qwen_code' ? 'Qwen Code' : 'Claude Code'
+        requestedSourceId === 'codex'
+          ? 'Codex'
+          : requestedSourceId === 'kimi_code'
+            ? 'Kimi Code'
+            : requestedSourceId === 'qwen_code'
+              ? 'Qwen Code'
+              : requestedSourceId === 'pi'
+                ? 'Pi'
+                : 'Claude Code'
       return {
         kind: 'unavailable',
         message: `${label} is not registered by the backend yet. OpenCode remains available, but this selected ${label} view has no data source to query.`,

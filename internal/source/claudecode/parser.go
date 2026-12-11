@@ -130,8 +130,31 @@ func parseLine(file transcriptFile, lineNo int, line string) (parsedRecord, bool
 	return record, ok, false
 }
 
+// isMessageCopyRecord reports whether raw holds a copy of conversation content
+// rather than a conversation message of its own.
+//
+// A record's top-level type says what the record is. Claude Code's request log
+// stores each message of an outbound request's payload as an "api-request-blob"
+// record: the message keeps its role, but the record has no uuid, timestamp,
+// model or usage. Reading that nested role as the record's own turns every copy
+// into a prompt, or into an API request whose usage looks lost, dated at the
+// file's modification time; a copied tool result would also be paired a second
+// time. Only an untyped record, or one typed as the role itself, speaks for the
+// conversation, so any other typed record that wraps a role-bearing message is
+// dropped whole instead of being listed by name.
+func isMessageCopyRecord(raw, message map[string]any) bool {
+	switch firstString(raw, "type") {
+	case "", "user", "assistant":
+		return false
+	}
+	return firstString(message, "role") != ""
+}
+
 func normalizeRawRecord(file transcriptFile, lineNo int, raw map[string]any) (parsedRecord, bool) {
 	message := mapValue(raw["message"])
+	if isMessageCopyRecord(raw, message) {
+		return parsedRecord{}, false
+	}
 	record := parsedRecord{File: file, Line: lineNo}
 	record.IsMeta = boolValue(raw["isMeta"]) || boolValue(raw["is_meta"])
 	record.IsSidechain = boolValue(raw["isSidechain"]) || boolValue(raw["is_sidechain"])

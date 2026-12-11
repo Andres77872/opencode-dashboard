@@ -7,10 +7,11 @@ import (
 	"opencode-dashboard/internal/stats"
 )
 
-func TestBundledGPT62CatalogAndResolution(t *testing.T) {
+func TestBundledGPT62And63CatalogAndResolution(t *testing.T) {
 	src := New(Options{})
 	ctx := testContext(t)
 	want := map[string]source.PricingRateSummary{
+		"gpt-6.3-astra": {InputPerMillion: 8, CachedInputPerMillion: 0.4, CacheWritePerMillion: 10, OutputPerMillion: 40},
 		"gpt-6.2-astra": {InputPerMillion: 8, CachedInputPerMillion: 0.4, CacheWritePerMillion: 10, OutputPerMillion: 40},
 		"gpt-6.2-sol":   {InputPerMillion: 2, CachedInputPerMillion: 0.1, CacheWritePerMillion: 2.5, OutputPerMillion: 10},
 	}
@@ -30,9 +31,12 @@ func TestBundledGPT62CatalogAndResolution(t *testing.T) {
 		t.Errorf("%s missing from the shipped catalog", model)
 	}
 	for model, kind := range map[string]source.PricingResolutionKind{
+		"gpt-6.3-astra": source.PricingResolutionExact,
 		"gpt-6.2-astra": source.PricingResolutionExact,
 		"gpt-6.2-sol":   source.PricingResolutionExact,
 		// Synthetic date suffixes test the fallback, not announced snapshots.
+		"gpt-6.3-astra-2026-12-11": source.PricingResolutionFallback,
+		"gpt-6.3-astra-pro":        source.PricingResolutionUnknown,
 		"gpt-6.2-astra-2026-11-17": source.PricingResolutionFallback,
 		"gpt-6.2-sol-2026-11-17":   source.PricingResolutionFallback,
 		"gpt-6.2-astra-pro":        source.PricingResolutionUnknown,
@@ -48,13 +52,15 @@ func TestBundledGPT62CatalogAndResolution(t *testing.T) {
 	}
 }
 
-func TestGPT62ContextThresholdAndTiers(t *testing.T) {
+func TestGPT62And63ContextThresholdAndTiers(t *testing.T) {
 	pricing := New(Options{}).loadPricing(testContext(t))
 	for _, tc := range []struct {
 		model string
 		input int64
 		want  float64
 	}{
+		{"gpt-6.3-astra", 272_000, 1.3168},
+		{"gpt-6.3-astra", 272_001, 2.433616},
 		{"gpt-6.2-astra", 272_000, 1.3168},
 		{"gpt-6.2-astra", 272_001, 2.433616},
 		{"gpt-6.2-sol", 272_000, 0.3292},
@@ -68,17 +74,17 @@ func TestGPT62ContextThresholdAndTiers(t *testing.T) {
 				t.Errorf("%s/%s at %d input = %#v, want %v", tc.model, mode, tc.input, got, tc.want*factor)
 			}
 		}
-		// OpenAI publishes no Flex rates for GPT-6.2, so Flex stays unpriced.
+		// OpenAI publishes half-price Batch, not Flex, for these models.
 		if got := computeCost(tc.model, "openai", tokens, tc.input, pricing, stats.ProcessingModeFlex); got.Status != stats.CostMissing || got.Cost != 0 {
 			t.Errorf("%s/flex at %d input = %#v, want missing", tc.model, tc.input, got)
 		}
 	}
 }
 
-func TestGPT62PricingAliases(t *testing.T) {
+func TestGPT62And63PricingAliases(t *testing.T) {
 	aliases := &fakePricingAliases{
 		aliases: map[fakeAliasKey]string{
-			{source.SourceCodex, "openai", "custom-astra-next"}: "gpt-6.2-astra",
+			{source.SourceCodex, "openai", "custom-astra-next"}: "gpt-6.3-astra",
 			{source.SourceCodex, "openai", "gpt-6.2-sol"}:       "gpt-6.1-sol",
 		},
 		revisions: map[source.SourceID]string{source.SourceCodex: "gpt62-alias"},
@@ -90,7 +96,7 @@ func TestGPT62PricingAliases(t *testing.T) {
 		input, output float64
 		overrides     bool
 	}{
-		{model: "custom-astra-next", target: "gpt-6.2-astra", input: 8, output: 40},
+		{model: "custom-astra-next", target: "gpt-6.3-astra", input: 8, output: 40},
 		{model: "gpt-6.2-sol", target: "gpt-6.1-sol", input: 2, output: 10, overrides: true},
 	} {
 		got := src.ResolvePricing(ctx, "openai", tc.model)

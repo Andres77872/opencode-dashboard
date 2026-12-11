@@ -47,7 +47,10 @@ const (
 	// measured zero across the cache round trip.
 	// v10: Claude Agent usage belongs exclusively to the Claude Code source;
 	// discard previously consolidated OpenCode copies, including old rollups.
-	dataVersion            = 10
+	// v11: Claude Code request-log payload copies (api-request-blob records) are
+	// no longer counted as prompts or as API requests with unavailable usage;
+	// re-collect so the rows they produced are dropped.
+	dataVersion            = 11
 	busyTimeout            = 5000 * time.Millisecond
 	DefaultSyncSafetyDelay = 6 * time.Hour
 	// collectCallTimeout bounds one bulk snapshot or one generic pagination
@@ -369,7 +372,7 @@ func (s *Store) NeedsSync(ctx context.Context, src source.Source) (SyncNeed, err
 	if info.ID == "" || !info.Available {
 		return SyncNeed{}, nil
 	}
-	fp, err := sourceFingerprint(ctx, info)
+	fp, err := sourceFingerprintFor(ctx, src, info)
 	if err != nil {
 		fp = fallbackFingerprint(info)
 	}
@@ -432,7 +435,7 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 		defer func() { s.recordFillState(string(info.ID), retErr) }()
 	}
 
-	fp, fpErr := sourceFingerprint(ctx, info)
+	fp, fpErr := sourceFingerprintFor(ctx, src, info)
 	fpReliable := fpErr == nil
 	if fpErr != nil {
 		fp = fallbackFingerprint(info)

@@ -3,7 +3,7 @@ export interface CacheStats {
   write: number
 }
 
-export const SOURCE_ID_VALUES = ['opencode', 'claude_code', 'codex', 'kimi_code', 'qwen_code', 'antigravity'] as const
+export const SOURCE_ID_VALUES = ['opencode', 'claude_code', 'codex', 'kimi_code', 'qwen_code', 'antigravity', 'pi'] as const
 
 export type SourceID = (typeof SOURCE_ID_VALUES)[number]
 

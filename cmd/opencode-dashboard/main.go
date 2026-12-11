@@ -32,6 +32,7 @@ import (
 	"opencode-dashboard/internal/source/codex"
 	"opencode-dashboard/internal/source/kimicode"
 	opencodesource "opencode-dashboard/internal/source/opencode"
+	pisource "opencode-dashboard/internal/source/pi"
 	"opencode-dashboard/internal/source/qwencode"
 	"opencode-dashboard/internal/stats"
 	"opencode-dashboard/internal/store"
@@ -120,13 +121,14 @@ Web flags:
   --rebuild-cache    Remove the dashboard usage cache before starting
   --no-cache     Run without the dashboard cache
   --channel <c>  Resolve a channel-specific OpenCode DB (stable/latest/beta/custom)
-  --source <id>  Initial data source (opencode, claude_code, codex, kimi_code, qwen_code, or antigravity; default: opencode)
+  --source <id>  Initial data source (opencode, claude_code, codex, kimi_code, qwen_code, antigravity, or pi; default: opencode)
   --claude-home <dir>  Claude Code config directory for claude_code registration
   --codex-home <dir>   Codex config directory for codex registration
   --kimi-home <dir>    Kimi Code home directory for kimi_code registration
   --qwen-home <dir>    Qwen Code home directory for qwen_code registration
   --antigravity-home <dir>  Antigravity data directory
-  --antigravity-home <dir> Antigravity data directory
+  --pi-home <dir>      Pi agent directory (default ~/.pi/agent)
+  --pi-session-dir <dir>  Explicit Pi session directory override
   --no-open      Do not launch the browser automatically
 
 TUI flags:
@@ -135,12 +137,14 @@ TUI flags:
   --rebuild-cache    Remove the dashboard usage cache before starting
   --no-cache     Run without the dashboard cache
   --channel <c>  Resolve a channel-specific OpenCode DB
-  --source <id>  Initial data source (opencode, claude_code, codex, kimi_code, qwen_code, or antigravity)
+  --source <id>  Initial data source (opencode, claude_code, codex, kimi_code, qwen_code, antigravity, or pi)
   --claude-home <dir>  Claude Code config directory
   --codex-home <dir>   Codex config directory
   --kimi-home <dir>    Kimi Code home directory
   --qwen-home <dir>    Qwen Code home directory
   --antigravity-home <dir>  Antigravity data directory
+  --pi-home <dir>      Pi agent directory
+  --pi-session-dir <dir>  Explicit Pi session directory override
 
 Uninstall flags:
   --dry-run      Show the removal plan only
@@ -168,7 +172,7 @@ func cmdWeb(args []string) error {
 	noOpen := fs.Bool("no-open", false, "do not open a browser")
 	flags := registerDashboardFlags(fs, "remove the dashboard usage cache before serving")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: opencode-dashboard web [--host <addr>] [--port <n>] [--allowed-hosts <names>] [--db <path>] [--cache-db <path>] [--rebuild-cache] [--no-cache] [--channel <name>] [--source <id>] [--claude-home <dir>] [--codex-home <dir>] [--kimi-home <dir>] [--qwen-home <dir>] [--antigravity-home <dir>] [--no-open]\n\n")
+		fmt.Fprintf(fs.Output(), "Usage: opencode-dashboard web [--host <addr>] [--port <n>] [--allowed-hosts <names>] [--db <path>] [--cache-db <path>] [--rebuild-cache] [--no-cache] [--channel <name>] [--source <id>] [--claude-home <dir>] [--codex-home <dir>] [--kimi-home <dir>] [--qwen-home <dir>] [--antigravity-home <dir>] [--pi-home <dir>] [--pi-session-dir <dir>] [--no-open]\n\n")
 		fmt.Fprintf(fs.Output(), "Starts the web dashboard and API (default: http://%s:%d).\nUse --host 0.0.0.0 to allow access from your local network.\n\n", web.DefaultHost, web.DefaultPort)
 		fs.PrintDefaults()
 	}
@@ -279,6 +283,12 @@ func cmdWeb(args []string) error {
 	}
 	if selectedSource == source.SourceQwenCode || *flags.qwenHome != "" || os.Getenv(config.EnvQwenCodeHome) != "" {
 		fmt.Printf("qwen:      %s (%s)\n", qwenSelection.Path, qwenSelection.Source)
+	}
+	if selectedSource == source.SourcePi || *flags.piHome != "" || *flags.piSessionDir != "" || os.Getenv(config.EnvPiHome) != "" || os.Getenv(config.EnvPiCodingAgentDir) != "" || os.Getenv(config.EnvPiSessionDir) != "" {
+		fmt.Printf("pi:        %s (%s)\n", rt.pi.Path, rt.pi.Source)
+		if *flags.piSessionDir != "" || os.Getenv(config.EnvPiSessionDir) != "" {
+			fmt.Printf("pi logs:   %s (%s)\n", rt.piSessionDir.Path, rt.piSessionDir.Source)
+		}
 	}
 	if _, err := os.Stat(config.DefaultClaudeRateLimitsPath()); os.IsNotExist(err) {
 		if claudeStatuslineInstalled(claudeSelection.Path) {
@@ -421,7 +431,7 @@ func cmdTUI(args []string) error {
 
 	flags := registerDashboardFlags(fs, "remove the dashboard usage cache before running")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: opencode-dashboard tui [--db <path>] [--cache-db <path>] [--rebuild-cache] [--no-cache] [--channel <name>] [--source <id>] [--claude-home <dir>] [--codex-home <dir>] [--kimi-home <dir>] [--qwen-home <dir>] [--antigravity-home <dir>]\n\n")
+		fmt.Fprintf(fs.Output(), "Usage: opencode-dashboard tui [--db <path>] [--cache-db <path>] [--rebuild-cache] [--no-cache] [--channel <name>] [--source <id>] [--claude-home <dir>] [--codex-home <dir>] [--kimi-home <dir>] [--qwen-home <dir>] [--antigravity-home <dir>] [--pi-home <dir>] [--pi-session-dir <dir>]\n\n")
 		fmt.Fprintln(fs.Output(), "Starts the local terminal dashboard. Switch source (S) and time range (T) live.")
 	}
 
@@ -458,6 +468,8 @@ type dashboardFlags struct {
 	kimiHome        *string
 	qwenHome        *string
 	antigravityHome *string
+	piHome          *string
+	piSessionDir    *string
 }
 
 // registerDashboardFlags declares the shared flags on fs. rebuildCacheUsage is
@@ -469,12 +481,14 @@ func registerDashboardFlags(fs *flag.FlagSet, rebuildCacheUsage string) *dashboa
 		rebuildCache:    fs.Bool("rebuild-cache", false, rebuildCacheUsage),
 		noCache:         fs.Bool("no-cache", false, "run without the dashboard usage cache"),
 		channel:         fs.String("channel", "", "channel-specific OpenCode database to use"),
-		source:          fs.String("source", string(source.SourceOpenCode), "initial data source: opencode, claude_code, codex, kimi_code, qwen_code, or antigravity"),
+		source:          fs.String("source", string(source.SourceOpenCode), "initial data source: opencode, claude_code, codex, kimi_code, qwen_code, antigravity, or pi"),
 		claudeHome:      fs.String("claude-home", "", "explicit Claude Code config directory"),
 		codexHome:       fs.String("codex-home", "", "explicit Codex config directory"),
 		kimiHome:        fs.String("kimi-home", "", "explicit Kimi Code home directory"),
 		qwenHome:        fs.String("qwen-home", "", "explicit Qwen Code home directory"),
 		antigravityHome: fs.String("antigravity-home", "", "Antigravity data directory (default ~/.gemini/antigravity)"),
+		piHome:          fs.String("pi-home", "", "explicit Pi agent directory (default ~/.pi/agent)"),
+		piSessionDir:    fs.String("pi-session-dir", "", "explicit Pi session directory override"),
 	}
 }
 
@@ -494,11 +508,13 @@ type dashboardRuntime struct {
 	// when given, otherwise the first enabled source with data.
 	startupSource source.SourceID
 
-	claude      config.PathSelection
-	codex       config.PathSelection
-	kimi        config.PathSelection
-	qwen        config.PathSelection
-	antigravity config.PathSelection
+	claude       config.PathSelection
+	codex        config.PathSelection
+	kimi         config.PathSelection
+	qwen         config.PathSelection
+	antigravity  config.PathSelection
+	pi           config.PathSelection
+	piSessionDir config.PathSelection
 }
 
 // Close releases the runtime in dependency order: sources, then the cache
@@ -531,12 +547,15 @@ func openDashboardRuntime(ctx context.Context, fs *flag.FlagSet, flags *dashboar
 	if err != nil {
 		return nil, err
 	}
+	piHomeSel := config.ResolvePiHome(*flags.piHome)
 	rt := &dashboardRuntime{
-		claude:      config.ResolveClaudeHome(*flags.claudeHome),
-		codex:       config.ResolveCodexHome(*flags.codexHome),
-		kimi:        config.ResolveKimiHome(*flags.kimiHome),
-		qwen:        config.ResolveQwenHome(*flags.qwenHome),
-		antigravity: config.ResolveAntigravityHome(*flags.antigravityHome),
+		claude:       config.ResolveClaudeHome(*flags.claudeHome),
+		codex:        config.ResolveCodexHome(*flags.codexHome),
+		kimi:         config.ResolveKimiHome(*flags.kimiHome),
+		qwen:         config.ResolveQwenHome(*flags.qwenHome),
+		antigravity:  config.ResolveAntigravityHome(*flags.antigravityHome),
+		pi:           piHomeSel,
+		piSessionDir: config.ResolvePiSessionDir(piHomeSel.Path, *flags.piSessionDir),
 	}
 	rt.db, err = resolveDBSelection(*flags.dbPath, *flags.channel)
 	if err != nil {
@@ -593,6 +612,7 @@ func openDashboardRuntime(ctx context.Context, fs *flag.FlagSet, flags *dashboar
 			kimi:           &homeRegistrySelection{selection: rt.kimi, explicitHome: *flags.kimiHome},
 			qwen:           &homeRegistrySelection{selection: rt.qwen, explicitHome: *flags.qwenHome},
 			antigravity:    &homeRegistrySelection{selection: rt.antigravity, explicitHome: *flags.antigravityHome},
+			pi:             &piRegistrySelection{selection: rt.pi, explicitHome: *flags.piHome, explicitSessionDir: *flags.piSessionDir},
 			preferences:    rt.settings,
 			pricingAliases: rt.settings,
 			pricingRates:   rt.pricingRates,
@@ -915,12 +935,12 @@ func parseSourceSelection(value string) (source.SourceID, error) {
 		return source.SourceOpenCode, nil
 	}
 	switch source.SourceID(selected) {
-	case source.SourceOpenCode, source.SourceClaudeCode, source.SourceCodex, source.SourceKimiCode, source.SourceQwenCode, source.SourceAntigravity:
+	case source.SourceOpenCode, source.SourceClaudeCode, source.SourceCodex, source.SourceKimiCode, source.SourceQwenCode, source.SourceAntigravity, source.SourcePi:
 		return source.SourceID(selected), nil
 	case source.SourceID("both"):
 		return "", fmt.Errorf("--source=both is unsupported in v1; select one source at a time")
 	default:
-		return "", fmt.Errorf("invalid --source %q (supported: opencode, claude_code, codex, kimi_code, qwen_code, antigravity)", selected)
+		return "", fmt.Errorf("invalid --source %q (supported: opencode, claude_code, codex, kimi_code, qwen_code, antigravity, pi)", selected)
 	}
 }
 
@@ -1007,6 +1027,12 @@ type homeRegistrySelection struct {
 	explicitHome string
 }
 
+type piRegistrySelection struct {
+	selection          config.PathSelection
+	explicitHome       string
+	explicitSessionDir string
+}
+
 // extraRegistrySelection carries the optional home-directory sources. A nil
 // entry means the caller did not configure that source, so its default home
 // is never probed (tests rely on this isolation).
@@ -1014,6 +1040,7 @@ type extraRegistrySelection struct {
 	kimi           *homeRegistrySelection
 	qwen           *homeRegistrySelection
 	antigravity    *homeRegistrySelection
+	pi             *piRegistrySelection
 	preferences    source.Preferences
 	pricingAliases source.PricingAliasResolver
 	// pricingRates lets one source price a model from another source's bundled
@@ -1128,6 +1155,34 @@ func buildWebRegistry(cache *cacheRuntime, st *store.Store, selection dbSelectio
 			}
 		} else if qwenConfigured {
 			if err := registry.RegisterUnavailable(qwenInfo); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if extra.pi != nil {
+		piSelection := extra.pi.selection
+		if piSelection.Path == "" {
+			piSelection = config.ResolvePiHome("")
+		}
+		explicitPiHome := extra.pi.explicitHome
+		explicitPiSessionDir := extra.pi.explicitSessionDir
+		piSrc := pisource.New(pisource.Options{
+			PiHome:         piSelection.Path,
+			PathSource:     piSelection.Source,
+			SessionDir:     explicitPiSessionDir,
+			PricingAliases: extra.pricingAliases,
+			PricingRates:   pricingRates,
+		})
+		piInfo := piSrc.Info(context.Background())
+		piConfigured := startup == source.SourcePi || explicitPiHome != "" || explicitPiSessionDir != "" ||
+			os.Getenv(config.EnvPiHome) != "" || os.Getenv(config.EnvPiCodingAgentDir) != "" || os.Getenv(config.EnvPiSessionDir) != ""
+		if piInfo.Available {
+			if err := registerCachedSource(context.Background(), registry, cache, piSrc); err != nil {
+				return nil, err
+			}
+		} else if piConfigured {
+			if err := registry.RegisterUnavailable(piInfo); err != nil {
 				return nil, err
 			}
 		}

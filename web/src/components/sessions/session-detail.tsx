@@ -360,7 +360,7 @@ function MessageRow({ message, sourceId, last }: { message: SessionMessage; sour
           )}
           {/* "Recorded" is the normal case; only the exceptions are called out. */}
           {message.usage_status && message.usage_status !== 'recorded' && (
-            <span title={usageUnavailable ? usageUnavailableReasonDetail(message.usage_unavailable_reason) : undefined}>
+            <span title={usageUnavailable ? usageUnavailableReasonDetail(message.usage_unavailable_reason, vendorMeta(sourceId).name) : undefined}>
               <Badge tone={getUsageTone(message.usage_status)}>{usageStatusLabel(message.usage_status, message.usage_unavailable_reason)}</Badge>
             </span>
           )}

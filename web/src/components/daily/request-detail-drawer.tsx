@@ -89,7 +89,7 @@ function RequestDetail({ detail, sourceId, sourceLabel }: { detail: MessageDetai
 
       {usageUnavailable && (
         <Notice tone="warning" title="Usage unavailable">
-          {usageUnavailableReasonDetail(detail.usage_unavailable_reason)} Tokens and the estimated cost are unknown, not zero.
+          {usageUnavailableReasonDetail(detail.usage_unavailable_reason, sourceLabel)} Tokens and the estimated cost are unknown, not zero.
         </Notice>
       )}
 

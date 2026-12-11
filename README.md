@@ -36,10 +36,11 @@ Each source is detected automatically and exposed with its own capabilities, dia
 | Kimi Code | `jsonl` | `--kimi-home` → `KIMI_CODE_HOME` → `~/.kimi-code` | `estimated_api_equivalent` — estimated from official Kimi API prices, **not** actual membership or coding-plan spend |
 | Qwen Code | `jsonl` | `--qwen-home` → `QWEN_CODE_HOME` → `~/.qwen` | `estimated_api_equivalent` — estimated from Alibaba Cloud Model Studio list prices, **not** actual coding-plan or Token Plan spend; unpriced models stay `missing` |
 | Antigravity | `sqlite` | `--antigravity-home` → `OPENCODE_DASHBOARD_ANTIGRAVITY_HOME` → `~/.gemini/antigravity` | `estimated_api_equivalent` — dated Gemini standard token prices; unknown internal models stay `missing` |
+| Pi | `jsonl` | `--pi-home` → `OPENCODE_DASHBOARD_PI_HOME` → `PI_CODING_AGENT_DIR` → `~/.pi/agent` (session dir: `--pi-session-dir` → `PI_CODING_AGENT_SESSION_DIR` → absolute/`~/` `settings.json#sessionDir` → `<piHome>/sessions`) | `mixed` — provider-reported (`reported`), Pi-computed (`computed`), or API-equivalent for subscription providers (`estimated_api_equivalent`), with bundled fallback and pricing aliases; 100% local log-based with zero auth/network access |
 
 ### Source activation
 
-The web **Config → Data sources** card controls which sources participate. All six known sources are listed, including unavailable ones. An absent preference means enabled; saved switches apply to the web dashboard and to TUI startup/refresh and survive usage-cache rebuilds in `dashboard-settings.sqlite`.
+The web **Config → Data sources** card controls which sources participate. All seven known sources are listed, including unavailable ones. An absent preference means enabled; saved switches apply to the web dashboard and to TUI startup/refresh and survive usage-cache rebuilds in `dashboard-settings.sqlite`.
 
 Disabling removes a source from selection, combined totals, assistant analytics tools, and sync scheduling. Its associated Codex, Claude Code, or Kimi Code quota collector also stops. Claude quota remains available through an enabled OpenCode source with Claude Agent rate-limit observations, even when Claude Code analytics is disabled. Cached history remains on disk, while MiniMax quota (shown only when a MiniMax key is configured) and assistant provider connections remain independent. Re-enabling rechecks availability and schedules incremental catch-up. All sources may be off; Config remains accessible. An explicit disabled `--source` fails with a clear error; implicit startup selects an enabled, available source.
 
@@ -83,7 +84,7 @@ When OpenCode 2 upgrades a 1.x database in place, it keeps the 1.x tables as a f
 
 ### Cross-source costs
 
-The Overview deliberately does **not** present a single combined cost number. OpenCode reports real dollars, Codex, Kimi Code, Qwen Code, and Antigravity report estimated API-equivalent values, and Claude Code is mixed — summing them would be misleading. Costs are always shown per source with each source's own provenance, while additive metrics (sessions, requests, messages, tokens, days) are combined. A **request** is an outbound assistant/API attempt and excludes user prompts; **messages** remain the transcript/history count. Cross-source "top" signals (models, projects, tools) are ranked by a cost-neutral metric (tokens / invocations) so real and estimated dollars are never compared.
+The Overview deliberately does **not** present a single combined cost number. OpenCode reports real dollars, Codex, Kimi Code, Qwen Code, and Antigravity report estimated API-equivalent values, and Claude Code and Pi are mixed — summing them would be misleading. Costs are always shown per source with each source's own provenance, while additive metrics (sessions, requests, messages, tokens, days) are combined. A **request** is an outbound assistant/API attempt and excludes user prompts; **messages** remain the transcript/history count. Cross-source "top" signals (models, projects, tools) are ranked by a cost-neutral metric (tokens / invocations) so real and estimated dollars are never compared.
 
 ### Codex compressed rollouts
 
@@ -194,6 +195,21 @@ OpenAI publishes no Flex rates for either GPT-6.2 model; Flex requests stay `mis
 
 Sources: [OpenAI API pricing](https://developers.openai.com/api/docs/pricing), [GPT-6.2 Astra model details](https://developers.openai.com/api/docs/models/gpt-6.2-astra), [GPT-6.2 Sol model details](https://developers.openai.com/api/docs/models/gpt-6.2-sol), [Using GPT-6.2](https://developers.openai.com/api/docs/guides/latest-model), [API changelog](https://developers.openai.com/api/docs/changelog), and [Codex models](https://learn.chatgpt.com/docs/models).
 
+### GPT-6.3 Astra pricing
+
+OpenAI released `gpt-6.3-astra` on December 11, 2026 in Codex and the API. It adds direct audio input and beta persistent reasoning in the Responses API, while keeping GPT-6.2 Astra's token prices. The Codex catalog uses these rates in USD per million tokens:
+
+| Raw input / processing tier | Input | Cached input | Cache writes, 30 minutes | Output (includes reasoning) |
+| --- | ---: | ---: | ---: | ---: |
+| Up to 272K / Standard | $8 | $0.40 | $10 | $40 |
+| Up to 272K / Fast | $16 | $0.80 | $20 | $80 |
+| Above 272K / Standard | $16 | $0.80 | $20 | $60 |
+| Above 272K / Fast | $32 | $1.60 | $40 | $120 |
+
+Above 272K raw input tokens, long-context rates apply to the entire request. GPT-6.3 Astra supports neither Flex nor Ultrafast; OpenAI's half-price rate is for Batch only. The dashboard does not apply Batch or background discounts, 12-hour cache-write rates, regional premiums, or tool fees. The Pi fallback and cross-source aliases use short-context Standard rates only; Pi still prefers costs recorded in the session log unless a user alias takes precedence. These are token-cost estimates, not subscription charges. The new snapshot IDs trigger historical repricing on the next sync, without changing GPT-6.2 Astra's rates.
+
+Sources: [OpenAI API pricing](https://developers.openai.com/api/docs/pricing), [GPT-6.3 Astra model details](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [API changelog](https://developers.openai.com/api/docs/changelog), and [launch announcement](https://openai.com/index/introducing-gpt-6-3-astra/).
+
 ### Claude model pricing catalog
 
 The `anthropic-bundled-2026-11-09` catalog adds Claude Fable 5.2, released November 9, 2026 as `claude-fable-5-2`. It retains Claude Fable 5.1, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5, and the limited-availability Claude Mythos 5 and 5.1 from earlier refreshes. Prices are USD per million tokens:
@@ -283,6 +299,17 @@ A model outside this catalog — unknown or custom-endpoint — is reported as `
 
 Sources: [Model Studio pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing), [qwen-code token usage service](https://github.com/QwenLM/qwen-code/blob/main/packages/core/src/services/tokenUsageService.ts).
 
+### Pi accounting
+
+Pi (`@earendil-works/pi-coding-agent` and `@mariozechner/pi-coding-agent`) stores append-only, tree-structured JSONL transcripts under `~/.pi/agent/sessions/--<encoded-cwd>--/` (or a custom session directory via `--pi-session-dir`, `PI_CODING_AGENT_SESSION_DIR`, or an absolute/`~/` `sessionDir` in `settings.json`). The adapter is strictly passive, local-only, and read-only: it never modifies session files (v1/v2 transcripts are normalized in memory only), performs zero outbound network requests, has no quota monitor, and **never opens, reads, or reuses `auth.json` or any provider credentials**.
+
+- **All five usage-bearing entry types** are counted: `assistant` messages, standalone `usage` entries (such as `cache_warm` and `pi.appendUsage()`), `compaction` summaries with `usage`, `branch_summary` entries with `usage`, and nested `toolResult.usage`.
+- **In-file branches vs. forks/clones:** All branches inside one session file (`/tree`) executed real API calls and are counted. Cross-file forks and clones (`/fork`, `/clone`, `--fork`) copy ancestor entries verbatim with `parentSession`; lineage deduplication suppresses replayed ancestor entries across parent, child, sibling, and multi-generation chains (including deleted-parent recovery and bounded gap loads).
+- **Disjoint tokens:** Pi includes `reasoning` inside `usage.output` and `cacheWrite1h` inside `usage.cacheWrite`. The adapter splits `output = raw.output - reasoning` and keeps `cache.write = raw.cacheWrite` so all five dashboard token buckets remain disjoint and additive.
+- **Request accounting:** Aborted, errored, or deferred assistant messages with zero persisted tokens are recorded as outbound requests with `usage_status: unavailable` (`cancelled`, `failed`, or `interrupted`) rather than zero tokens or `$0.00`.
+- **Cost precedence:** User pricing alias → upstream `totalFromProvider: true` (`reported`) → Pi-computed log cost (`estimated_api_equivalent` for subscription/token-plan providers like `openai-codex`, `google-ai-ultra`, `github-copilot`, `kimi-coding`, `qwen-token-plan*`, `xiaomi-token-plan*`, `opencode-go`, `zai*`, `meta`; `computed` for API providers) → bundled fallback snapshot (`pi-bundled-api-pricing-2026-12-11`) → `missing`.
+- **Config explorer:** Merges strictly redacted `settings.json`, `models.json`, `mcp.json`, and `keybindings.json`, redacting API keys, headers, `env`, `oauth`, `auth`, `!command` interpolations, and URL credentials while hard-excluding `auth.json`, `models-store.json`, `trust.json`, and `pi-debug.log`.
+
 ### Bundled pricing snapshots
 
 Computed and estimated costs come from pinned, dated catalogs compiled into the binary — never a live pricing lookup — so a given transcript prices identically on every machine running the same release. Each snapshot carries its ID and retrieval date, and the API reports them alongside the rates:
@@ -290,10 +317,11 @@ Computed and estimated costs come from pinned, dated catalogs compiled into the 
 | Source | Snapshot ID | Retrieved | Models |
 |--------|-------------|-----------|--------|
 | Claude Code | `anthropic-bundled-2026-11-09` | 2026-11-09 | 28 |
-| Codex | `openai-codex-api-pricing-2026-11-17` | 2026-11-17 | 22 |
+| Codex | `openai-codex-api-pricing-2026-12-11` | 2026-12-11 | 23 |
 | Kimi Code | `kimi-api-pricing-2026-07-16` | 2026-07-16 | 5 |
 | Qwen Code | `qwen-modelstudio-pricing-2026-08-02` | 2026-08-02 | 6 |
 | Antigravity | `gemini-standard-api-pricing-2026-12-03` | 2026-12-03 | 7 |
+| Pi | `pi-bundled-api-pricing-2026-12-11` | 2026-12-11 | 16 |
 
 OpenCode has no snapshot: it records real spend, which is read as reported. A model outside its source's snapshot stays `missing` rather than being priced by a guess — see [pricing aliases](#pricing-aliases) to map one by hand.
 
@@ -508,6 +536,8 @@ opencode-dashboard web --codex-home ~/.codex    # Explicit Codex home
 opencode-dashboard web --kimi-home ~/.kimi-code # Explicit Kimi Code home
 opencode-dashboard web --antigravity-home ~/.gemini/antigravity # Explicit Antigravity home
 opencode-dashboard web --qwen-home ~/.qwen      # Explicit Qwen Code home
+opencode-dashboard web --pi-home ~/.pi/agent    # Explicit Pi agent directory
+opencode-dashboard web --pi-session-dir ~/pi-sessions # Explicit Pi session directory
 opencode-dashboard web --cache-db /tmp/usage.db # Explicit dashboard cache
 opencode-dashboard web --rebuild-cache          # Remove dashboard cache before start
 opencode-dashboard web --no-cache               # Start without dashboard cache
@@ -539,6 +569,7 @@ opencode-dashboard tui                       # Interactive terminal UI
 opencode-dashboard tui --source claude_code  # Start on Claude Code
 opencode-dashboard tui --source kimi_code    # Start on Kimi Code
 opencode-dashboard tui --source qwen_code    # Start on Qwen Code
+opencode-dashboard tui --source pi           # Start on Pi
 opencode-dashboard tui --channel latest      # Channel-specific OpenCode DB
 opencode-dashboard tui --rebuild-cache       # Remove dashboard cache before start
 opencode-dashboard tui --no-cache            # Start without dashboard cache

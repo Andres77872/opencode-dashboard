@@ -34,6 +34,9 @@ export function getEmptyHistoryCopy(sourceId: SourceID, sourceLabel: string): st
   if (sourceId === 'qwen_code') {
     return 'No Qwen Code API requests were found in readable local transcripts or usage logs for this Daily window.'
   }
+  if (sourceId === 'pi') {
+    return 'No Pi API requests were found in readable local session transcripts for this Daily window.'
+  }
 
   return `No ${sourceLabel} messages recorded for this Daily window yet.`
 }

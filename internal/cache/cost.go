@@ -98,6 +98,10 @@ func applyCachedCostPolicy(sourceID string, status stats.CostStatus, provenance 
 			result.Note = "aggregate mixes estimated API-equivalent and missing Kimi Code costs"
 		case sourceID == "kimi_code" && status == stats.CostMissing:
 			result.Note = "aggregate Kimi Code cost is unknown because supported model pricing or request usage is unavailable"
+		case sourceID == "pi" && status == stats.CostMixed:
+			result.Note = "aggregate mixes Pi provider-reported, Pi-computed, API-equivalent subscription, or missing costs"
+		case sourceID == "pi" && status == stats.CostMissing:
+			result.Note = "Pi cost is unknown because neither embedded log cost nor supported model pricing is available"
 		case status == stats.CostMixed && policy.Note != "":
 			result.Note = policy.Note + " Some costs in this total are priced differently or unknown."
 		}
