@@ -357,7 +357,7 @@ func TestBundledFable52CatalogAndAliasesPreservePrecedence(t *testing.T) {
 		t.Fatalf("Fable 5.2 resolved rate = %#v, want %#v", resolution.Rate, wantRate)
 	}
 	for _, catalog := range []source.PricingCatalog{native.PricingCatalog(ctx), native.BasePricingCatalog(ctx)} {
-		if catalog.SnapshotID != "anthropic-bundled-2026-11-09" || catalog.Currency != "USD" {
+		if catalog.SnapshotID != "anthropic-bundled-2026-12-17" || catalog.Currency != "USD" {
 			t.Fatalf("Fable 5.2 catalog metadata = %#v", catalog)
 		}
 		found := false

@@ -156,6 +156,17 @@ func TestBundledPricingSnapshotCoversCurrentClaudeRates(t *testing.T) {
 			},
 		},
 		{
+			name: "current mythos 5.2 exact rate matches fable 5.2",
+			key:  "claude-mythos-5-2",
+			want: pricingRate{
+				InputPerMillion:         8.0,
+				OutputPerMillion:        40.0,
+				CacheReadPerMillion:     0.2,
+				CacheCreatePerMillion:   10.0,
+				CacheCreate1hPerMillion: 16.0,
+			},
+		},
+		{
 			name: "current fable 5.1 exact rate uses its lower cache read price",
 			key:  "claude-fable-5-1",
 			want: pricingRate{
@@ -390,6 +401,7 @@ func TestBundledPricingRealClaudeModelsComputeNonMissingCosts(t *testing.T) {
 		wantCost float64
 	}{
 		{name: "fable 5.2 uses current input output price", model: "claude-fable-5-2", wantCost: 48.0},
+		{name: "mythos 5.2 uses current input output price", model: "claude-mythos-5-2", wantCost: 48.0},
 		{name: "fable 5.1 uses current input output price", model: "claude-fable-5-1", wantCost: 60.0},
 		{name: "opus 5.5 uses current input output price", model: "claude-opus-5-5", wantCost: 24.0},
 		{name: "opus 5 uses current input output price", model: "claude-opus-5", wantCost: 30.0},
@@ -429,8 +441,8 @@ func TestBundledPricingRealClaudeModelsComputeNonMissingCosts(t *testing.T) {
 
 // Point releases share a boundary-aware prefix with their predecessor, so
 // without their own rows they would silently fall back to the older family
-// rates (Fable 5.2 at Fable 5's higher prices, Fable 5.1 cache reads at Fable
-// 5's 4x price, Opus 5.5 at Opus 5's).
+// rates (Fable 5.2 and Mythos 5.2 at Fable 5's and Mythos 5's higher prices,
+// Fable 5.1 cache reads at Fable 5's 4x price, Opus 5.5 at Opus 5's).
 // Sonnet 5.5 matches Sonnet 5 except for cache reads, which bill at half
 // Sonnet 5's price.
 func TestBundledPricingPointReleasesDoNotFallBackToPredecessor(t *testing.T) {
@@ -445,6 +457,9 @@ func TestBundledPricingPointReleasesDoNotFallBackToPredecessor(t *testing.T) {
 	}{
 		{model: "claude-fable-5-2", wantCanonical: "claude-fable-5-2", wantStatus: stats.CostComputed, wantCost: 74.2},
 		{model: "claude-fable-5-2-custom", wantCanonical: "claude-fable-5-2", wantStatus: stats.CostApproximate, wantCost: 74.2},
+		{model: "claude-mythos-5-2", wantCanonical: "claude-mythos-5-2", wantStatus: stats.CostComputed, wantCost: 74.2},
+		{model: "claude-mythos-5-2-custom", wantCanonical: "claude-mythos-5-2", wantStatus: stats.CostApproximate, wantCost: 74.2},
+		{model: "claude-mythos-5", wantCanonical: "claude-mythos-5", wantStatus: stats.CostComputed, wantCost: 93.5},
 		{model: "claude-fable-5-1", wantCanonical: "claude-fable-5-1", wantStatus: stats.CostComputed, wantCost: 92.75},
 		{model: "claude-mythos-5-1", wantCanonical: "claude-mythos-5-1", wantStatus: stats.CostComputed, wantCost: 92.75},
 		{model: "claude-fable-5", wantCanonical: "claude-fable-5", wantStatus: stats.CostComputed, wantCost: 93.5},

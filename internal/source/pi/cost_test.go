@@ -35,6 +35,48 @@ func TestPiGPT63AstraFallback(t *testing.T) {
 	}
 }
 
+// The Pi fallback prices current Claude models at Anthropic's first-party
+// rates, including 5m and 1h cache writes. Haiku 5.5 carries only its
+// short-prompt rates because this catalog has no long-context tier.
+func TestPiClaudeFallbackUsesCurrentAnthropicRates(t *testing.T) {
+	ctx := context.Background()
+	src := New(Options{})
+	pricing := src.loadPricing(ctx)
+	const provider = "anthropic"
+	tokens := stats.TokenStats{
+		Input: 1_000_000, Output: 1_000_000,
+		Cache: stats.CacheStats{Read: 1_000_000, Write: 2_000_000},
+	}
+	embedded := embeddedCost{CacheWrite1h: 1_000_000}
+
+	tests := []struct {
+		model    string
+		wantCost float64
+	}{
+		{model: "claude-fable-5-2", wantCost: 74.2},
+		{model: "claude-mythos-5-2", wantCost: 74.2},
+		{model: "claude-opus-5-5", wantCost: 37.2},
+		{model: "claude-sonnet-5-5", wantCost: 18.6},
+		{model: "claude-haiku-5-5", wantCost: 0.935},
+	}
+	for _, tt := range tests {
+		t.Run(tt.model, func(t *testing.T) {
+			for id, kind := range map[string]source.PricingResolutionKind{
+				tt.model: source.PricingResolutionExact, "anthropic/" + tt.model: source.PricingResolutionNativeAlias,
+			} {
+				resolved := src.ResolvePricing(ctx, provider, id)
+				if resolved.Kind != kind || resolved.TargetModelID != tt.model {
+					t.Errorf("ResolvePricing(%q) = %+v, want %s to %s", id, resolved, kind, tt.model)
+				}
+				got := computeCost(provider, id, tokens, embedded, pricing)
+				if got.Status != stats.CostComputed || math.Abs(got.Cost-tt.wantCost) > 1e-9 {
+					t.Errorf("fallback cost(%q) = %+v, want computed $%.4f", id, got, tt.wantCost)
+				}
+			}
+		})
+	}
+}
+
 func TestPiCostPrecedenceAndMultiProviderAliases(t *testing.T) {
 	t.Setenv(config.EnvPiSessionDir, "")
 	session := strings.Join([]string{

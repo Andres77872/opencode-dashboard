@@ -1,9 +1,26 @@
 {
-  "id": "pi-bundled-api-pricing-2026-12-11",
-  "retrieved_at": "2026-12-11T20:33:07Z",
+  "id": "pi-bundled-api-pricing-2026-12-17",
+  "retrieved_at": "2026-12-17T00:00:00Z",
   "source": "bundled static multi-provider USD API pricing snapshot for Pi fallback and pricing aliases; no network updates",
   "currency": "USD",
   "models": {
+    "claude-fable-5-2": {
+      "display_name": "Claude Fable 5.2",
+      "input_per_million": 8.0,
+      "cached_input_per_million": 0.2,
+      "cache_write_per_million": 10.0,
+      "cache_write_1h_per_million": 16.0,
+      "output_per_million": 40.0
+    },
+    "claude-mythos-5-2": {
+      "display_name": "Claude Mythos 5.2",
+      "input_per_million": 8.0,
+      "cached_input_per_million": 0.2,
+      "cache_write_per_million": 10.0,
+      "cache_write_1h_per_million": 16.0,
+      "output_per_million": 40.0,
+      "note": "limited availability to organizations verified through Anthropic verification programs"
+    },
     "claude-opus-5-5": {
       "display_name": "Claude Opus 5.5",
       "input_per_million": 4.0,
@@ -14,19 +31,20 @@
     },
     "claude-sonnet-5-5": {
       "display_name": "Claude Sonnet 5.5",
-      "input_per_million": 3.0,
-      "cached_input_per_million": 0.15,
-      "cache_write_per_million": 3.75,
-      "cache_write_1h_per_million": 6.0,
-      "output_per_million": 15.0
+      "input_per_million": 2.0,
+      "cached_input_per_million": 0.1,
+      "cache_write_per_million": 2.5,
+      "cache_write_1h_per_million": 4.0,
+      "output_per_million": 10.0
     },
     "claude-haiku-5-5": {
       "display_name": "Claude Haiku 5.5",
-      "input_per_million": 1.0,
-      "cached_input_per_million": 0.1,
-      "cache_write_per_million": 1.25,
-      "cache_write_1h_per_million": 2.0,
-      "output_per_million": 5.0
+      "input_per_million": 0.1,
+      "cached_input_per_million": 0.01,
+      "cache_write_per_million": 0.125,
+      "cache_write_1h_per_million": 0.2,
+      "output_per_million": 0.5,
+      "note": "Anthropic rates for prompts up to 100,000 tokens; the Pi fallback does not apply the 5x long-context rates for longer prompts"
     },
     "claude-opus-4-6": {
       "display_name": "Claude Opus 4.6",
@@ -118,6 +136,8 @@
     }
   },
   "aliases": {
+    "anthropic/claude-fable-5-2": "claude-fable-5-2",
+    "anthropic/claude-mythos-5-2": "claude-mythos-5-2",
     "anthropic/claude-opus-5-5": "claude-opus-5-5",
     "anthropic/claude-sonnet-5-5": "claude-sonnet-5-5",
     "anthropic/claude-haiku-5-5": "claude-haiku-5-5",
