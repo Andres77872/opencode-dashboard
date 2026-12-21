@@ -212,29 +212,29 @@ Sources: [OpenAI API pricing](https://developers.openai.com/api/docs/pricing), [
 
 ### Claude model pricing catalog
 
-The `anthropic-bundled-2026-12-17` catalog adds Claude Mythos 5.2 as `claude-mythos-5-2`. It is the same model as Claude Fable 5.2, at the same prices, and is available only to organizations verified through Anthropic's verification programs. The refresh rechecked every other Claude rate against Anthropic's pricing page and found no other changes. It retains Claude Fable 5.2, Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5, and the limited-availability Claude Mythos 5 and 5.1 from earlier refreshes. Prices are USD per million tokens:
+The `anthropic-bundled-2026-12-21` catalog adds Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`), at the same prices as Opus 5.5 and Sonnet 5.5. The refresh rechecked every other Claude rate that Anthropic's pricing page still lists and found no other changes. All models from earlier refreshes are retained. Prices are USD per million tokens:
 
 | Model | Input | 5m cache writes | 1h cache writes | Cache reads | Output |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `claude-fable-5-2` / `claude-mythos-5-2` | $8 | $10 | $16 | $0.20 | $40 |
 | `claude-fable-5-1` / `claude-mythos-5-1` | $10 | $12.50 | $20 | $0.25 | $50 |
 | `claude-fable-5` / `claude-mythos-5` | $10 | $12.50 | $20 | $1 | $50 |
-| `claude-opus-5-5` | $4 | $5 | $8 | $0.20 | $20 |
-| `claude-sonnet-5-5` | $2 | $2.50 | $4 | $0.10 | $10 |
+| `claude-opus-5-6` / `claude-opus-5-5` | $4 | $5 | $8 | $0.20 | $20 |
+| `claude-sonnet-5-6` / `claude-sonnet-5-5` | $2 | $2.50 | $4 | $0.10 | $10 |
 | `claude-haiku-5-5`, prompts up to 100K tokens | $0.10 | $0.125 | $0.20 | $0.01 | $0.50 |
 | `claude-haiku-5-5`, prompts over 100K tokens | $0.50 | $0.625 | $1 | $0.05 | $2.50 |
 
-Fable 5.2, Mythos 5.2, Fable 5.1, and Mythos 5.1 bill cache reads at 0.025x input. Opus 5.5 and Sonnet 5.5 bill them at 0.05x, and every other Claude model in this catalog uses 0.1x. The October 7 refresh corrected Sonnet 5.5 cache reads from Sonnet 5's $0.20 to $0.10, and that correction is retained. Claude Sonnet 5's $2/$10 launch price is now its standard price; the increase Anthropic had scheduled for September 1, 2026 was cancelled.
+Fable 5.2, Mythos 5.2, Fable 5.1, and Mythos 5.1 bill cache reads at 0.025x input. Opus 5.6, Opus 5.5, Sonnet 5.6, and Sonnet 5.5 bill them at 0.05x, and every other Claude model in this catalog uses 0.1x. The October 7 refresh corrected Sonnet 5.5 cache reads from Sonnet 5's $0.20 to $0.10, and that correction is retained. Claude Sonnet 5's $2/$10 launch price is now its standard price; the increase Anthropic had scheduled for September 1, 2026 was cancelled.
 
-Before this refresh, `claude-mythos-5-2` fell back to Mythos 5's higher prices ($10 input, $50 output, and $1 cache reads) and was marked `approximate`. It now resolves exactly and is marked `computed`. The new snapshot ID triggers historical repricing, so existing Mythos 5.2 estimates decrease after the cache rebuilds. The November 9 refresh made the same correction for `claude-fable-5-2`. Rates for every other model are unchanged.
+Before this refresh, `claude-opus-5-6` fell back to Opus 5's higher prices ($5 input, $25 output, and $0.50 cache reads), and `claude-sonnet-5-6` fell back to Sonnet 5, whose cache reads cost twice as much. Both were marked `approximate`. They now resolve exactly and are marked `computed`. The new snapshot ID triggers historical repricing, so existing Opus 5.6 estimates decrease after the cache rebuilds, as do Sonnet 5.6 estimates that include cache reads. Earlier refreshes made the same kind of correction for `claude-fable-5-2` (November 9) and `claude-mythos-5-2` (December 17). Rates for every other model are unchanged.
 
 Haiku 5.5 is the only current Claude model priced by prompt length. A request's prompt is its fresh input plus cache reads and cache writes. Output does not count toward it. When the prompt exceeds 100,000 tokens, every token in the request, output included, bills at the long-context rates, 5x the short-prompt rates. Each Claude Code transcript entry is one API request, so the threshold applies per request. Before its October 7 addition, `claude-haiku-5-5` matched no catalog row and stayed `missing`. A pricing alias from another source that borrows Haiku 5.5 gets only the short-prompt rates, because shared rate summaries carry no threshold. Every other current Claude model bills its 1M context window at standard rates.
 
-Estimates use global-routing first-party rates. The 1.1x US-only `inference_geo` multiplier, Fast mode ($16/$80 on Fable 5.2 and Mythos 5.2, $8/$40 on Opus 5.5, and $10/$50 on Opus 5), and Batch discounts are not applied.
+Estimates use global-routing first-party rates. The 1.1x US-only `inference_geo` multiplier, Fast mode ($16/$80 on Fable 5.2 and Mythos 5.2, $8/$40 on Opus 5.6 and Opus 5.5, and $10/$50 on Opus 5), and Batch discounts are not applied.
 
-The Pi fallback snapshot (`pi-bundled-api-pricing-2026-12-17`) now prices `claude-sonnet-5-5` and `claude-haiku-5-5` at the rates above. Earlier, it had wrongly carried Sonnet 4.6's $3/$15 for Sonnet 5.5 and Haiku 4.5's $1/$5 for Haiku 5.5. The snapshot also adds `claude-fable-5-2` and `claude-mythos-5-2`, each with its `anthropic/` alias. Pi's catalog has no long-context tier, so Haiku 5.5 prompts over 100K tokens use the short-prompt rates there. These rates only apply when a Pi log records no cost of its own.
+The Pi fallback snapshot (`pi-bundled-api-pricing-2026-12-21`) adds `claude-opus-5-6` and `claude-sonnet-5-6` at the rates above, each with its `anthropic/` alias. Before this refresh, Pi had no rate for either, so their usage without a logged cost stayed `missing`. Pi's catalog has no long-context tier, so Haiku 5.5 prompts over 100K tokens use the short-prompt rates there. These rates only apply when a Pi log records no cost of its own.
 
-Sources: [Claude API pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Claude Fable 5.2 model details](https://platform.claude.com/docs/en/models/fable-5-2/overview), [Claude Sonnet 5.5 model details](https://platform.claude.com/docs/en/models/sonnet-5-5/overview), and [Claude Haiku 5.5 model details](https://platform.claude.com/docs/en/models/haiku-5-5/overview).
+Sources: [Claude API pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Claude Fable 5.2 model details](https://platform.claude.com/docs/en/models/fable-5-2/overview), [Claude Opus 5.6 model details](https://platform.claude.com/docs/en/models/opus-5-6/overview), [Claude Sonnet 5.6 model details](https://platform.claude.com/docs/en/models/sonnet-5-6/overview), [Claude Sonnet 5.5 model details](https://platform.claude.com/docs/en/models/sonnet-5-5/overview), and [Claude Haiku 5.5 model details](https://platform.claude.com/docs/en/models/haiku-5-5/overview).
 
 ### Kimi Code wire accounting
 
@@ -311,7 +311,7 @@ Pi (`@earendil-works/pi-coding-agent` and `@mariozechner/pi-coding-agent`) store
 - **In-file branches vs. forks/clones:** All branches inside one session file (`/tree`) executed real API calls and are counted. Cross-file forks and clones (`/fork`, `/clone`, `--fork`) copy ancestor entries verbatim with `parentSession`; lineage deduplication suppresses replayed ancestor entries across parent, child, sibling, and multi-generation chains (including deleted-parent recovery and bounded gap loads).
 - **Disjoint tokens:** Pi includes `reasoning` inside `usage.output` and `cacheWrite1h` inside `usage.cacheWrite`. The adapter splits `output = raw.output - reasoning` and keeps `cache.write = raw.cacheWrite` so all five dashboard token buckets remain disjoint and additive.
 - **Request accounting:** Aborted, errored, or deferred assistant messages with zero persisted tokens are recorded as outbound requests with `usage_status: unavailable` (`cancelled`, `failed`, or `interrupted`) rather than zero tokens or `$0.00`.
-- **Cost precedence:** User pricing alias → upstream `totalFromProvider: true` (`reported`) → Pi-computed log cost (`estimated_api_equivalent` for subscription/token-plan providers like `openai-codex`, `google-ai-ultra`, `github-copilot`, `kimi-coding`, `qwen-token-plan*`, `xiaomi-token-plan*`, `opencode-go`, `zai*`, `meta`; `computed` for API providers) → bundled fallback snapshot (`pi-bundled-api-pricing-2026-12-17`) → `missing`.
+- **Cost precedence:** User pricing alias → upstream `totalFromProvider: true` (`reported`) → Pi-computed log cost (`estimated_api_equivalent` for subscription/token-plan providers like `openai-codex`, `google-ai-ultra`, `github-copilot`, `kimi-coding`, `qwen-token-plan*`, `xiaomi-token-plan*`, `opencode-go`, `zai*`, `meta`; `computed` for API providers) → bundled fallback snapshot (`pi-bundled-api-pricing-2026-12-21`) → `missing`.
 - **Config explorer:** Merges strictly redacted `settings.json`, `models.json`, `mcp.json`, and `keybindings.json`, redacting API keys, headers, `env`, `oauth`, `auth`, `!command` interpolations, and URL credentials while hard-excluding `auth.json`, `models-store.json`, `trust.json`, and `pi-debug.log`.
 
 ### Bundled pricing snapshots
@@ -320,12 +320,12 @@ Computed and estimated costs come from pinned, dated catalogs compiled into the 
 
 | Source | Snapshot ID | Retrieved | Models |
 |--------|-------------|-----------|--------|
-| Claude Code | `anthropic-bundled-2026-12-17` | 2026-12-17 | 29 |
+| Claude Code | `anthropic-bundled-2026-12-21` | 2026-12-21 | 31 |
 | Codex | `openai-codex-api-pricing-2026-12-11` | 2026-12-11 | 23 |
 | Kimi Code | `kimi-api-pricing-2026-07-16` | 2026-07-16 | 5 |
 | Qwen Code | `qwen-modelstudio-pricing-2026-08-02` | 2026-08-02 | 6 |
 | Antigravity | `gemini-standard-api-pricing-2026-12-03` | 2026-12-03 | 7 |
-| Pi | `pi-bundled-api-pricing-2026-12-17` | 2026-12-17 | 18 |
+| Pi | `pi-bundled-api-pricing-2026-12-21` | 2026-12-21 | 20 |
 
 OpenCode has no snapshot: it records real spend, which is read as reported. A model outside its source's snapshot stays `missing` rather than being priced by a guess — see [pricing aliases](#pricing-aliases) to map one by hand.
 

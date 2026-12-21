@@ -200,6 +200,28 @@ func TestBundledPricingSnapshotCoversCurrentClaudeRates(t *testing.T) {
 			},
 		},
 		{
+			name: "current opus 5.6 exact rate matches opus 5.5",
+			key:  "claude-opus-5-6",
+			want: pricingRate{
+				InputPerMillion:         4.0,
+				OutputPerMillion:        20.0,
+				CacheReadPerMillion:     0.2,
+				CacheCreatePerMillion:   5.0,
+				CacheCreate1hPerMillion: 8.0,
+			},
+		},
+		{
+			name: "current sonnet 5.6 exact rate matches sonnet 5.5",
+			key:  "claude-sonnet-5-6",
+			want: pricingRate{
+				InputPerMillion:         2.0,
+				OutputPerMillion:        10.0,
+				CacheReadPerMillion:     0.1,
+				CacheCreatePerMillion:   2.5,
+				CacheCreate1hPerMillion: 4.0,
+			},
+		},
+		{
 			name: "current opus 5.5 exact rate uses current price",
 			key:  "claude-opus-5-5",
 			want: pricingRate{
@@ -403,6 +425,8 @@ func TestBundledPricingRealClaudeModelsComputeNonMissingCosts(t *testing.T) {
 		{name: "fable 5.2 uses current input output price", model: "claude-fable-5-2", wantCost: 48.0},
 		{name: "mythos 5.2 uses current input output price", model: "claude-mythos-5-2", wantCost: 48.0},
 		{name: "fable 5.1 uses current input output price", model: "claude-fable-5-1", wantCost: 60.0},
+		{name: "opus 5.6 uses current input output price", model: "claude-opus-5-6", wantCost: 24.0},
+		{name: "sonnet 5.6 uses current input output price", model: "claude-sonnet-5-6", wantCost: 12.0},
 		{name: "opus 5.5 uses current input output price", model: "claude-opus-5-5", wantCost: 24.0},
 		{name: "opus 5 uses current input output price", model: "claude-opus-5", wantCost: 30.0},
 		{name: "opus 4.8 uses current input output price", model: "claude-opus-4-8", wantCost: 30.0},
@@ -442,9 +466,9 @@ func TestBundledPricingRealClaudeModelsComputeNonMissingCosts(t *testing.T) {
 // Point releases share a boundary-aware prefix with their predecessor, so
 // without their own rows they would silently fall back to the older family
 // rates (Fable 5.2 and Mythos 5.2 at Fable 5's and Mythos 5's higher prices,
-// Fable 5.1 cache reads at Fable 5's 4x price, Opus 5.5 at Opus 5's).
-// Sonnet 5.5 matches Sonnet 5 except for cache reads, which bill at half
-// Sonnet 5's price.
+// Fable 5.1 cache reads at Fable 5's 4x price, Opus 5.6 and Opus 5.5 at Opus 5's).
+// Sonnet 5.6 and Sonnet 5.5 match Sonnet 5 except for cache reads, which bill
+// at half Sonnet 5's price.
 func TestBundledPricingPointReleasesDoNotFallBackToPredecessor(t *testing.T) {
 	pricing := loadBundledPricingForTest(t)
 	usage := tokenUsage{Input: 1_000_000, Output: 1_000_000, CacheRead: 1_000_000, CacheCreate: 2_000_000, CacheCreate5m: 1_000_000, CacheCreate1h: 1_000_000}
@@ -463,6 +487,10 @@ func TestBundledPricingPointReleasesDoNotFallBackToPredecessor(t *testing.T) {
 		{model: "claude-fable-5-1", wantCanonical: "claude-fable-5-1", wantStatus: stats.CostComputed, wantCost: 92.75},
 		{model: "claude-mythos-5-1", wantCanonical: "claude-mythos-5-1", wantStatus: stats.CostComputed, wantCost: 92.75},
 		{model: "claude-fable-5", wantCanonical: "claude-fable-5", wantStatus: stats.CostComputed, wantCost: 93.5},
+		{model: "claude-opus-5-6", wantCanonical: "claude-opus-5-6", wantStatus: stats.CostComputed, wantCost: 37.2},
+		{model: "claude-opus-5-6-custom", wantCanonical: "claude-opus-5-6", wantStatus: stats.CostApproximate, wantCost: 37.2},
+		{model: "claude-sonnet-5-6", wantCanonical: "claude-sonnet-5-6", wantStatus: stats.CostComputed, wantCost: 18.6},
+		{model: "claude-sonnet-5-6-custom", wantCanonical: "claude-sonnet-5-6", wantStatus: stats.CostApproximate, wantCost: 18.6},
 		{model: "claude-opus-5-5", wantCanonical: "claude-opus-5-5", wantStatus: stats.CostComputed, wantCost: 37.2},
 		{model: "claude-opus-5-5-20260922", wantCanonical: "claude-opus-5-5", wantStatus: stats.CostApproximate, wantCost: 37.2},
 		{model: "claude-opus-5", wantCanonical: "claude-opus-5", wantStatus: stats.CostComputed, wantCost: 46.75},

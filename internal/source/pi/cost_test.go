@@ -55,7 +55,9 @@ func TestPiClaudeFallbackUsesCurrentAnthropicRates(t *testing.T) {
 	}{
 		{model: "claude-fable-5-2", wantCost: 74.2},
 		{model: "claude-mythos-5-2", wantCost: 74.2},
+		{model: "claude-opus-5-6", wantCost: 37.2},
 		{model: "claude-opus-5-5", wantCost: 37.2},
+		{model: "claude-sonnet-5-6", wantCost: 18.6},
 		{model: "claude-sonnet-5-5", wantCost: 18.6},
 		{model: "claude-haiku-5-5", wantCost: 0.935},
 	}
