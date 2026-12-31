@@ -21,7 +21,7 @@ import {
   vendorMeta,
   type BadgeTone,
 } from '../vael'
-import { useDashboardContext } from '../layout/dashboard-context'
+import { useDashboardContext, useHoldAutoRefresh } from '../layout/dashboard-context'
 import { getSessionDetail } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
 import { useCachedResource } from '../../lib/use-cached-resource'
@@ -30,6 +30,7 @@ import { getProcessingModeMeta, REQUESTED_TIER_DISCLOSURE } from '../../lib/proc
 import { usageStatusLabel, usageUnavailableReasonDetail } from '../../lib/request-accounting'
 import { getTokenBreakdownItems, getTokenTotal } from '../../lib/token-breakdown'
 import {
+  formatCostCoverage,
   formatCostProvenance,
   formatCurrencyExact,
   formatCurrencyWithProvenance,
@@ -78,6 +79,8 @@ export function SessionDetailScreen({ id, onBack, onFilterProject }: SessionDeta
     sourceAvailable,
     sourceStateError,
   } = useDashboardContext()
+  // One detail can be tens of megabytes: it reloads on request, not on a timer.
+  useHoldAutoRefresh()
   const revision = sourceMetadata?.sources_revision ?? 0
   const sourceLabel = selectedSourceInfo?.label ?? vendorMeta(selectedSourceId).name
 
@@ -239,7 +242,7 @@ function SessionDetailBody({
             label={getCostLabel(detail.cost_status, detail.cost_provenance)}
             value={formatCurrencyWithProvenance(detail.total_cost, detail.cost_status, detail.cost_provenance)}
             title={costMissing ? (costNote ?? undefined) : [formatCurrencyExact(detail.total_cost), costNote].filter(Boolean).join(' — ')}
-            hint={costHint}
+            hint={(costMissing ? null : formatCostCoverage(detail.cost_status, detail.cost_provenance)) ?? costHint}
           />
           <StatCard label="Messages" value={formatInteger(detail.message_count)} hint={messagesHint} />
           <StatCard label="Cache hit" value={stats.cacheHit} title="Cache-read tokens ÷ (input + cache-read tokens)" hint="of input read from cache" />

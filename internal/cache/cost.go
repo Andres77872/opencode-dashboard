@@ -14,6 +14,7 @@ type costCounts struct {
 	reported int64
 	computed int64
 	missing  int64
+	estimate int64 // part of computed
 	statuses map[stats.CostStatus]int64
 }
 
@@ -26,6 +27,9 @@ func (c *costCounts) add(status stats.CostStatus, count int64) {
 	}
 	c.statuses[status] += count
 	c.total += count
+	if status.IsEstimate() {
+		c.estimate += count
+	}
 	switch status {
 	case stats.CostReported:
 		c.reported += count
@@ -47,11 +51,12 @@ func (c costCounts) result() (stats.CostStatus, *stats.CostProvenance) {
 		}
 	}
 	return status, &stats.CostProvenance{
-		Status:        status,
-		Currency:      "USD",
-		MissingCount:  c.missing,
-		ComputedCount: c.computed,
-		ReportedCount: c.reported,
+		Status:         status,
+		Currency:       "USD",
+		MissingCount:   c.missing,
+		ComputedCount:  c.computed,
+		ReportedCount:  c.reported,
+		EstimatedCount: c.estimate,
 	}
 }
 

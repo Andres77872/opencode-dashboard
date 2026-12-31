@@ -130,6 +130,8 @@ export interface CostProvenance {
   missing_count?: number
   computed_count?: number
   reported_count?: number
+  /** The part of computed_count that is an estimate rather than billed spend. */
+  estimated_count?: number
   note?: string
 }
 

@@ -22,6 +22,7 @@ import {
   type SortSpec,
 } from '../components/vael'
 import { useDashboardContext } from '../components/layout/dashboard-context'
+import { CostValue } from '../components/source/cost-value'
 import { ProjectDrawer } from '../components/projects/project-drawer'
 import { usePeriodControls, useResetOnChange } from '../lib/use-period-controls'
 import { usePeriodResource } from '../lib/use-period-resource'
@@ -32,7 +33,8 @@ import { getProjects } from '../lib/api'
 import { getTokenTotal } from '../lib/token-breakdown'
 import { getNextSortState, type SortDirection, type SortState } from '../lib/table-sort'
 import {
-  formatCompactCurrencyWithProvenance,
+  formatCostCoverage,
+  formatCostCoverageDetail,
   formatCompactInteger,
   formatCount,
   formatCurrencyExact,
@@ -249,9 +251,7 @@ export function ProjectsView() {
       const status = row.cost_status ?? costStatus
       const provenance = row.cost_provenance ?? costProvenance
       return (
-        <span title={isMissingCost(status, provenance) ? undefined : formatCurrencyExact(row.cost)}>
-          {formatCompactCurrencyWithProvenance(row.cost, status, provenance)}
-        </span>
+        <CostValue value={row.cost} status={status} provenance={provenance} />
       )
     },
   }
@@ -330,8 +330,8 @@ export function ProjectsView() {
         <StatCard
           label={costLabel}
           value={formatCurrencyWithProvenance(summary.totalCost, costStatus, costProvenance)}
-          title={costMissing ? undefined : formatCurrencyExact(summary.totalCost)}
-          hint={`${formatCompactInteger(summary.totalMessages)} messages`}
+          title={costMissing ? undefined : [formatCurrencyExact(summary.totalCost), formatCostCoverageDetail(costStatus, costProvenance)].filter(Boolean).join(' · ')}
+          hint={formatCostCoverage(costStatus, costProvenance) ?? `${formatCompactInteger(summary.totalMessages)} messages`}
         />
         <StatCard
           label="Sessions"

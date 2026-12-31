@@ -20,6 +20,7 @@ const listeners = new Set<() => void>()
 let timer: number | null = null
 let inFlight: AbortController | null = null
 let lastHandledNonce = 0
+let lastFetchAt = 0
 
 function setState(next: Partial<QuotasState>) {
   state = { ...state, ...next }
@@ -30,6 +31,7 @@ async function refresh(bypassHttpCache = false) {
   inFlight?.abort()
   const controller = new AbortController()
   inFlight = controller
+  lastFetchAt = Date.now()
   setState({ loading: true })
   try {
     const data = bypassHttpCache
@@ -43,9 +45,15 @@ async function refresh(bypassHttpCache = false) {
   }
 }
 
+/** The page's periodic refresh reloads quotas too; between it and the poll, one fetch a minute is enough. */
+function fetchedRecently() {
+  return Date.now() - lastFetchAt < POLL_INTERVAL_MS / 2
+}
+
 function pollTick() {
   // Skip background-tab polls; the next visible tick catches up.
   if (typeof document !== 'undefined' && document.hidden) return
+  if (fetchedRecently()) return
   void refresh()
 }
 
@@ -76,7 +84,7 @@ export function refreshQuotas() {
 }
 
 export function useQuotas(): QuotasState {
-  const { refreshNonce, sources } = useDashboardContext()
+  const { announceRefresh, refreshNonce, sources } = useDashboardContext()
   const snapshot = useSyncExternalStore(subscribe, getSnapshot)
 
   // The global refresh button also refreshes quotas; the nonce guard keeps
@@ -84,9 +92,11 @@ export function useQuotas(): QuotasState {
   useEffect(() => {
     if (refreshNonce > 0 && refreshNonce !== lastHandledNonce) {
       lastHandledNonce = refreshNonce
+      // A refresh someone asked for always fetches; a periodic one may not need to.
+      if (announceRefresh === false && fetchedRecently()) return
       void refresh(true)
     }
-  }, [refreshNonce])
+  }, [announceRefresh, refreshNonce])
 
   if (!snapshot.data) return snapshot
   return { ...snapshot, data: { ...snapshot.data, providers: snapshot.data.providers.filter(provider => !sources.some(source => source.id === quotaSourceID(provider) && source.enabled === false)) } }

@@ -207,7 +207,16 @@ type CostProvenance struct {
 	MissingCount      int64      `json:"missing_count,omitempty"`
 	ComputedCount     int64      `json:"computed_count,omitempty"`
 	ReportedCount     int64      `json:"reported_count,omitempty"`
-	Note              string     `json:"note,omitempty"`
+	// EstimatedCount is the part of ComputedCount that is an estimate rather
+	// than spend. A mixed aggregate loses each request's own status, so this is
+	// what still tells "estimates, some unpriced" from "billed, some unpriced".
+	EstimatedCount int64  `json:"estimated_count,omitempty"`
+	Note           string `json:"note,omitempty"`
+}
+
+// IsEstimate reports whether a single status means "not billed spend".
+func (s CostStatus) IsEstimate() bool {
+	return s == CostApproximate || s == CostEstimatedAPIEquivalent
 }
 
 type TruncationInfo struct {

@@ -79,39 +79,121 @@ func resolveCostStatus(flat stats.CostStatus, prov *stats.CostProvenance) stats.
 	return ""
 }
 
-// formatMoneyProv renders a cost with a compact provenance marker, mirroring the
-// web conventions:
-//   - approximate / estimated_api_equivalent → "~$x" (amber)
-//   - missing                                → "Unknown" (dim), or "?" when dense
-//   - mixed                                  → "$x" (blue)
-//   - reported / computed / unset            → "$x" (plain)
-func formatMoneyProv(s styles, v float64, flat stats.CostStatus, prov *stats.CostProvenance, dense bool) string {
-	switch resolveCostStatus(flat, prov) {
-	case stats.CostMissing:
-		if dense {
-			return s.CostUnknown.Render("?")
-		}
-		return s.CostUnknown.Render("Unknown")
-	case stats.CostApproximate, stats.CostEstimatedAPIEquivalent:
-		return s.CostApprox.Render("~" + formatMoney(v))
-	case stats.CostMixed:
-		return s.CostMixed.Render(formatMoney(v))
-	default:
-		return formatMoney(v)
+// costGapShare is the share of requests without a price from which a total is
+// marked as incomplete. Below it the gap would not change how the figure reads.
+// The web applies the same threshold (COST_GAP_SHARE in web/src/lib/format.ts).
+const costGapShare = 0.01
+
+// costMark is what a cost figure has to disclose about itself. Where the money
+// comes from and how much of the usage it covers are separate facts: a total
+// can be an estimate, incomplete, both, or neither.
+type costMark struct {
+	missing  bool // nothing behind the figure has a price
+	estimate bool // API-equivalent or approximate pricing, not billed spend
+	partial  bool // enough requests have no price that the total falls short
+}
+
+func costMarkOf(flat stats.CostStatus, prov *stats.CostProvenance) costMark {
+	status := resolveCostStatus(flat, prov)
+	if status == stats.CostMissing {
+		return costMark{missing: true}
+	}
+	mark := costMark{estimate: status.IsEstimate()}
+	if prov != nil {
+		mark.estimate = mark.estimate || prov.EstimatedCount > 0
+		mark.partial = costGap(prov.ComputedCount+prov.ReportedCount, prov.MissingCount)
+	}
+	return mark
+}
+
+func costGap(priced, missing int64) bool {
+	return missing > 0 && float64(missing) >= costGapShare*float64(priced+missing)
+}
+
+// or combines the marks of several figures, for a legend that covers them all.
+func (m costMark) or(other costMark) costMark {
+	return costMark{
+		missing:  m.missing || other.missing,
+		estimate: m.estimate || other.estimate,
+		partial:  m.partial || other.partial,
 	}
 }
 
-// plainCostProv renders a cost with a plain-text provenance marker (no ANSI),
-// safe to embed in strings that are later truncated rune-by-rune.
-func plainCostProv(v float64, flat stats.CostStatus, prov *stats.CostProvenance) string {
-	switch resolveCostStatus(flat, prov) {
-	case stats.CostMissing:
+// text renders a cost with plain-text markers (no ANSI), safe to embed in
+// strings that are later truncated rune-by-rune. The markers do not rely on
+// colour, so they survive NO_COLOR:
+//
+//	~$x   estimate      $x+  incomplete      ? / Unknown  no price
+func (m costMark) text(v float64, dense bool) string {
+	if m.missing {
+		if dense {
+			return "?"
+		}
 		return "Unknown"
-	case stats.CostApproximate, stats.CostEstimatedAPIEquivalent:
-		return "~" + formatMoney(v)
-	default:
-		return formatMoney(v)
 	}
+	out := formatMoney(v)
+	if m.estimate {
+		out = "~" + out
+	}
+	if m.partial {
+		out += "+"
+	}
+	return out
+}
+
+func (m costMark) render(s styles, v float64, dense bool) string {
+	text := m.text(v, dense)
+	switch {
+	case m.missing:
+		return s.CostUnknown.Render(text)
+	case m.estimate:
+		return s.CostApprox.Render(text)
+	case m.partial:
+		return s.CostPartial.Render(text)
+	default:
+		return text
+	}
+}
+
+// formatMoneyProv renders a cost with its provenance markers. dense shortens an
+// unknown cost to "?" for narrow columns.
+func formatMoneyProv(s styles, v float64, flat stats.CostStatus, prov *stats.CostProvenance, dense bool) string {
+	return costMarkOf(flat, prov).render(s, v, dense)
+}
+
+// plainCostProv is formatMoneyProv without styling.
+func plainCostProv(v float64, flat stats.CostStatus, prov *stats.CostProvenance) string {
+	return costMarkOf(flat, prov).text(v, false)
+}
+
+// costTally derives the mark of a total from the rows it adds up. A row with
+// no price is left out of the money, so it makes the total incomplete rather
+// than unknown.
+type costTally struct {
+	known            bool
+	estimate         bool
+	uncounted        bool // an unpriced row that does not say how many requests it has
+	priced, unpriced int64
+}
+
+func (t *costTally) add(flat stats.CostStatus, prov *stats.CostProvenance) {
+	mark := costMarkOf(flat, prov)
+	t.known = t.known || !mark.missing
+	t.estimate = t.estimate || mark.estimate
+	if prov != nil {
+		t.priced += prov.ComputedCount + prov.ReportedCount
+		t.unpriced += prov.MissingCount
+	}
+	if mark.missing && (prov == nil || prov.MissingCount == 0) {
+		t.uncounted = true
+	}
+}
+
+func (t costTally) mark() costMark {
+	if !t.known && (t.uncounted || t.unpriced > 0) {
+		return costMark{missing: true}
+	}
+	return costMark{estimate: t.estimate, partial: t.uncounted || costGap(t.priced, t.unpriced)}
 }
 
 // avgTokenTotal sums the five per-unit averages, matching the web's getAvgTokenTotal.
@@ -122,38 +204,17 @@ func avgTokenTotal(a *stats.AvgTokenStats) float64 {
 	return a.Input + a.Output + a.Reasoning + a.CacheRead + a.CacheWrite
 }
 
-// isPlainCost reports whether a status needs no marker/legend (reported/computed/unset).
-func isPlainCost(status stats.CostStatus) bool {
-	switch status {
-	case stats.CostApproximate, stats.CostEstimatedAPIEquivalent, stats.CostMixed, stats.CostMissing:
-		return false
-	default:
-		return true
-	}
-}
-
-// renderProvenanceLegend renders the one-line legend for whichever non-plain
-// cost markers are visible in the view; it returns "" when every cost is plain.
-func renderProvenanceLegend(s styles, width int, statuses ...stats.CostStatus) string {
-	var approx, mixed, missing bool
-	for _, st := range statuses {
-		switch st {
-		case stats.CostApproximate, stats.CostEstimatedAPIEquivalent:
-			approx = true
-		case stats.CostMixed:
-			mixed = true
-		case stats.CostMissing:
-			missing = true
-		}
-	}
+// renderProvenanceLegend renders the one-line legend for whichever cost markers
+// are visible in the view; it returns "" when every cost is plain.
+func renderProvenanceLegend(s styles, width int, seen costMark) string {
 	parts := make([]string, 0, 3)
-	if approx {
+	if seen.estimate {
 		parts = append(parts, s.CostApprox.Render("~")+s.Muted.Render(" estimate, not billed spend"))
 	}
-	if mixed {
-		parts = append(parts, s.CostMixed.Render("●")+s.Muted.Render(" mixed"))
+	if seen.partial {
+		parts = append(parts, s.CostPartial.Render("+")+s.Muted.Render(" some requests have no price"))
 	}
-	if missing {
+	if seen.missing {
 		parts = append(parts, s.CostUnknown.Render("?")+s.Muted.Render(" unknown"))
 	}
 	if len(parts) == 0 {
@@ -165,19 +226,6 @@ func renderProvenanceLegend(s styles, width int, statuses ...stats.CostStatus) s
 // formatTokensCompact is the one-line token split shown under a token total.
 func formatTokensCompact(tokens stats.TokenStats) string {
 	return fmt.Sprintf("%s in • %s out • %s cache", formatCompactInt(tokens.Input), formatCompactInt(tokens.Output+tokens.Reasoning), formatCompactInt(tokens.Cache.Read+tokens.Cache.Write))
-}
-
-// mergeCostStatus is the provenance of a value derived from two costs (a
-// day-over-day delta): alike statuses carry over, different ones are mixed.
-func mergeCostStatus(a, b stats.CostStatus) stats.CostStatus {
-	switch {
-	case a == b || b == "":
-		return a
-	case a == "":
-		return b
-	default:
-		return stats.CostMixed
-	}
 }
 
 // totalTokenStats sums the five disjoint token buckets used by the API and web.

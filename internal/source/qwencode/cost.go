@@ -387,6 +387,9 @@ func aggregateCostProvenance(messages []*messageRecord) (float64, stats.TokenSta
 			status = stats.CostMissing
 		}
 		statuses[status] = true
+		if status.IsEstimate() {
+			prov.EstimatedCount++
+		}
 		if cp := msg.Entry.CostProvenance; cp != nil {
 			prov.MissingCount += cp.MissingCount
 			prov.ComputedCount += cp.ComputedCount

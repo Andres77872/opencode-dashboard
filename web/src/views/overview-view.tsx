@@ -34,10 +34,12 @@ import {
 } from '../components/vael'
 import { useDashboardContext } from '../components/layout/dashboard-context'
 import { QuotasSection } from '../components/quotas/quotas-detail'
+import { CostValue } from '../components/source/cost-value'
+import { DataQualityNotice } from '../components/source/data-quality-notice'
+import { costCoverage, isEstimatedCost } from '../lib/cost-provenance'
 import { useOverviewAll } from '../lib/use-overview-all'
 import { useOverviewModelUsage } from '../lib/use-overview-model-usage'
 import { usePeriodControls } from '../lib/use-period-controls'
-import { isIncompleteRequestAccounting, requestAccountingDisclosure } from '../lib/request-accounting'
 import { getAvgTokenTotal, getTokenBreakdownItems, getTokenTotal } from '../lib/token-breakdown'
 import { globalSearch } from '../lib/global-params'
 import {
@@ -52,7 +54,6 @@ import {
 import {
   formatAxisCurrency,
   formatCompactCurrency,
-  formatCompactCurrencyWithProvenance,
   formatCompactInteger,
   formatCostProvenance,
   formatCount,
@@ -61,7 +62,7 @@ import {
   formatShortDate,
   formatShortWeekday,
   formatTokenCount,
-  getCostStatus,
+  isMissingCost,
 } from '../lib/format'
 import type { CostProvenance, CostStatus } from '../types/api'
 import type { ModelEntry, ProjectEntry, SourceID, SourceOverview, ToolEntry } from '../types/api'
@@ -106,10 +107,9 @@ function donutCostText(value: number): string {
   return Math.abs(value) >= 1_000_000 ? formatCompactCurrency(value) : donutUsd2.format(value)
 }
 function donutCostWithProvenance(value: number, status?: CostStatus, provenance?: CostProvenance): string {
-  const st = getCostStatus(status, provenance)
-  if (st === 'missing') return 'Unknown'
+  if (isMissingCost(status, provenance)) return 'Unknown'
   const f = donutCostText(value)
-  return st === 'approximate' || st === 'estimated_api_equivalent' ? `≈ ${f}` : f
+  return isEstimatedCost(status, provenance) ? `≈ ${f}` : f
 }
 
 function metricFmt(metric: TrendMetric): (v: number) => string {
@@ -246,8 +246,10 @@ export function OverviewView() {
 
   const totalTokens = getTokenTotal(data.token_distribution)
   const activeSources = data.sources.filter((s) => s.overview.sessions > 0 || s.overview.messages > 0 || s.overview.requests > 0).length
-  const incompleteAccountingSources = data.sources.filter((source) =>
-    source.overview.request_accounting && isIncompleteRequestAccounting(source.overview.request_accounting),
+  const accountedSources = data.sources.flatMap((source) =>
+    source.overview.request_accounting
+      ? [{ id: source.source_id, label: labelFor(source.source_id), accounting: source.overview.request_accounting }]
+      : [],
   )
   const breakdown = getTokenBreakdownItems(data.token_distribution)
   const partialSources = Array.from(new Set((data.partial_errors ?? []).map((item) => labelFor(item.source_id))))
@@ -258,10 +260,11 @@ export function OverviewView() {
   const metricCopy = usageMetricCopy(metric, grouping)
   const groupedRequestCopy = usageMetricCopy('requests', grouping)
   const donutTotal = donutItems.reduce((sum, item) => sum + item.value, 0)
-  const aggregateCostNeedsQualifier = metric === 'cost' && donutItems.some((item) => {
-    const status = getCostStatus(item.costStatus, item.costProvenance)
-    return status !== 'reported' && status !== 'computed'
-  })
+  const aggregateCostNeedsQualifier = metric === 'cost' && donutItems.some((item) =>
+    isMissingCost(item.costStatus, item.costProvenance)
+      || isEstimatedCost(item.costStatus, item.costProvenance)
+      || costCoverage(item.costStatus, item.costProvenance) !== null,
+  )
   const donutSegments: DonutSegment[] = donutItems.map((item) => ({
     value: item.value,
     color: item.color,
@@ -302,7 +305,7 @@ export function OverviewView() {
       key: 'cost',
       header: 'Est. cost',
       numeric: true,
-      render: (s) => formatCompactCurrencyWithProvenance(s.overview.cost, s.overview.cost_status, s.overview.cost_provenance),
+      render: (s) => <CostValue value={s.overview.cost} status={s.overview.cost_status} provenance={s.overview.cost_provenance} />,
     },
     {
       key: 'share',
@@ -340,15 +343,7 @@ export function OverviewView() {
           The last hours could not be read from the raw source, so they may show as zero. Older consolidated data is unaffected — refresh to retry.
         </Notice>
       ))}
-      {incompleteAccountingSources.map((source) => (
-        <Notice
-          key={`accounting-${source.source_id}`}
-          tone="warning"
-          title={`${source.source_id === 'kimi_code' ? 'Kimi' : labelFor(source.source_id)} usage evidence has gaps`}
-        >
-          {requestAccountingDisclosure(source.overview.request_accounting!)}
-        </Notice>
-      ))}
+      <DataQualityNotice sources={accountedSources} />
       {grouping === 'model' && currentModelUsage?.errors.map((e) => (
         <Notice key={`model-${e.source_id}`} tone="warning" title={`${labelFor(e.source_id)} model usage is unavailable`}>{e.message}</Notice>
       ))}

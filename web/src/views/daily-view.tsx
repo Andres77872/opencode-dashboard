@@ -26,11 +26,14 @@ import { RequestedTierBadge } from '../components/daily/request-badges'
 import { RequestsHistory } from '../components/daily/requests-history'
 import { useHistoryPage } from '../components/daily/use-history-page'
 import { useDashboardContext } from '../components/layout/dashboard-context'
+import { CostValue } from '../components/source/cost-value'
+import { DataQualityNotice } from '../components/source/data-quality-notice'
 import { usePeriodControls, useResetOnChange } from '../lib/use-period-controls'
 import { usePeriodResource } from '../lib/use-period-resource'
 import { getDaily, getDailyDimension } from '../lib/api'
 import {
-  formatCompactCurrencyWithProvenance,
+  formatCostCoverage,
+  formatCostCoverageDetail,
   formatCompactInteger,
   formatCostProvenance,
   formatAxisCurrency,
@@ -45,7 +48,6 @@ import {
   isMissingCost,
   safeDivide,
 } from '../lib/format'
-import { isIncompleteRequestAccounting, requestAccountingDisclosure } from '../lib/request-accounting'
 import { groupModelDaysByDate } from '../lib/daily-models'
 import { isTranscriptSource } from '../lib/message-display'
 import { getTokenTotal } from '../lib/token-breakdown'
@@ -303,9 +305,7 @@ export function DailyView() {
       header: costLabel,
       numeric: true,
       render: (day) => (
-        <span title={isMissingCost(day.cost_status, day.cost_provenance) ? undefined : formatCurrencyExact(day.cost)}>
-          {formatCompactCurrencyWithProvenance(day.cost, day.cost_status, day.cost_provenance)}
-        </span>
+        <CostValue value={day.cost} status={day.cost_status} provenance={day.cost_provenance} />
       ),
     },
   ]
@@ -324,8 +324,8 @@ export function DailyView() {
           Showing the last loaded data. {error}
         </Notice>
       )}
-      {data.request_accounting && isIncompleteRequestAccounting(data.request_accounting) && (
-        <Notice tone="warning" title={`${selectedSourceId === 'kimi_code' ? 'Kimi' : sourceLabel} usage evidence has gaps`}>{requestAccountingDisclosure(data.request_accounting)}</Notice>
+      {data.request_accounting && (
+        <DataQualityNotice sources={[{ id: selectedSourceId, label: sourceLabel, accounting: data.request_accounting }]} />
       )}
 
       <StatGrid>
@@ -333,14 +333,16 @@ export function DailyView() {
           accent
           label={costLabel}
           value={formatCurrencyWithProvenance(summary.cost, data.cost_status, data.cost_provenance)}
-          title={costMissing ? undefined : [formatCurrencyExact(summary.cost), costBasis].filter(Boolean).join(' · ')}
+          title={costMissing ? undefined : [formatCurrencyExact(summary.cost), formatCostCoverageDetail(data.cost_status, data.cost_provenance), costBasis].filter(Boolean).join(' · ')}
           // How the cost is derived is on the source strip above; the card
           // keeps it only when there is no figure to show and it is the reason.
+          // A total that leaves requests out says so before anything else.
           hint={costMissing
             ? costBasis ?? 'No cost data for this range'
-            : summary.activeBuckets > 0
-              ? `${formatCurrency(perActive(summary.cost))} per active ${bucketUnit}`
-              : `${formatCount(summary.bucketCount, bucketUnit)} in range`}
+            : formatCostCoverage(data.cost_status, data.cost_provenance)
+              ?? (summary.activeBuckets > 0
+                ? `${formatCurrencyWithProvenance(perActive(summary.cost), data.cost_status, data.cost_provenance)} per active ${bucketUnit}`
+                : `${formatCount(summary.bucketCount, bucketUnit)} in range`)}
         />
         <StatCard
           label={`Active ${bucketUnitPlural}`}

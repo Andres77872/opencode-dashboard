@@ -34,3 +34,16 @@ it('renders one Claude Agent monitor with Claude Code analytics off and follows 
   rerender(<DashboardProvider value={context(false)}><QuotaSection /></DashboardProvider>)
   expect(screen.queryByText('Claude Agent (Claude Code)')).toBeNull()
 })
+
+it('does not present a reading from before the reset as current usage', async () => {
+  const now = Date.now()
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+    fetched_at_ms: now, providers: [{
+      provider: 'claude_code', label: 'Claude Agent (Claude Code)', source_id: 'opencode', status: 'stale', as_of_ms: now - 3 * 86_400_000,
+      windows: [{ id: 'weekly', used_percent: 100, window_minutes: 10080, resets_at: Math.floor(now / 1000) - 40 * 3600 }],
+    }],
+  }), { status: 200 })))
+  render(<DashboardProvider value={context(true)}><QuotaSection /></DashboardProvider>)
+  expect(await screen.findByText('no new data')).toBeTruthy()
+  expect(screen.queryByText('100%')).toBeNull()
+})

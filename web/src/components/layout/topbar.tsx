@@ -7,7 +7,7 @@ import { IconButton } from '../vael/controls'
 import { CacheSyncControl } from './cache-sync'
 import { useDashboardContext } from './dashboard-context'
 import { useSidebar } from './sidebar-context'
-import { formatRelativeTime } from '../../lib/format'
+import { UpdatedLabel } from './updated-label'
 import { ASSISTANT_LAUNCHER_SLOT_ID } from '../../lib/assistant-launcher'
 
 export function TopBar() {
@@ -18,7 +18,7 @@ export function TopBar() {
   useEffect(() => {
     document.title = title === 'Vael' ? 'Vael' : `${title} · Vael`
   }, [title])
-  const { lastUpdatedAt, isRefreshing, requestRefresh } = useDashboardContext()
+  const { announceRefresh, lastUpdatedAt, isRefreshing, requestRefresh } = useDashboardContext()
   const { mobileOpen, toggleMobile } = useSidebar()
 
   return (
@@ -52,13 +52,18 @@ export function TopBar() {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-        <span role="status" style={{ font: '400 12px/1 var(--font-ui)', color: 'var(--fg-muted)', whiteSpace: 'nowrap', marginRight: 4 }}>
+        {/* The visible label ticks and changes on every periodic refresh, so it
+            is not a live region; only a refresh someone asked for is announced. */}
+        <span role="status" className="sr-only">
+          {announceRefresh ? (isRefreshing ? 'Refreshing…' : 'Data updated') : ''}
+        </span>
+        <span style={{ font: '400 12px/1 var(--font-ui)', color: 'var(--fg-muted)', whiteSpace: 'nowrap', marginRight: 4 }}>
           {/* Nothing has been fetched yet on a view that loads no usage data
               (Config opened directly): say nothing instead of inventing a time. */}
           {isRefreshing ? 'Refreshing…' : lastUpdatedAt ? (
             <>
               <span className="hidden sm:inline">Updated </span>
-              {formatRelativeTime(lastUpdatedAt)}
+              <UpdatedLabel />
             </>
           ) : null}
         </span>

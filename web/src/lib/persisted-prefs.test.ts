@@ -30,6 +30,8 @@ const {
   setStoredSourceId,
   getStoredPeriod,
   setStoredPeriod,
+  getStoredAutoRefresh,
+  setStoredAutoRefresh,
 } = await import('./persisted-prefs.ts')
 
 beforeEach(() => {
@@ -102,4 +104,12 @@ test('custom range round-trips and rejects an inverted range', () => {
 test('malformed stored period JSON is ignored', () => {
   globalThis.localStorage.setItem('ocd:period', '{ not json')
   assert.equal(getStoredPeriod(), null)
+})
+
+test('periodic refresh is on until it is turned off, and the choice is kept', () => {
+  assert.equal(getStoredAutoRefresh(), true)
+  setStoredAutoRefresh(false)
+  assert.equal(getStoredAutoRefresh(), false)
+  setStoredAutoRefresh(true)
+  assert.equal(getStoredAutoRefresh(), true)
 })

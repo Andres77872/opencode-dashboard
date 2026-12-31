@@ -151,6 +151,7 @@ function mergeUsageCostMetadata(total: ProcessingModeUsage, row: DimensionDaySta
     missing_count: (current?.missing_count ?? 0) + (next?.missing_count ?? 0),
     computed_count: (current?.computed_count ?? 0) + (next?.computed_count ?? 0),
     reported_count: (current?.reported_count ?? 0) + (next?.reported_count ?? 0),
+    estimated_count: (current?.estimated_count ?? 0) + (next?.estimated_count ?? 0),
     note: mergeOptionalMetadata(current?.note, next?.note),
   }
 }

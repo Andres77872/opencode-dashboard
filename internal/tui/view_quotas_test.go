@@ -126,19 +126,20 @@ func TestQuotasTabRendersEveryProviderState(t *testing.T) {
 		return ""
 	}
 
-	assertContains(t, text, "Quotas", "Live subscription usage — not affected by the time range")
+	assertContains(t, text, "Quotas", "Subscription usage — not affected by the time range")
 
 	// Live: plan in sentence case, freshness, a bar per window with its reset.
 	codex := block("Codex")
 	assertContains(t, codex, "Codex · Pro", "● Live · Updated 30s ago", "5h ", " 42%  Resets in 2h 10m", "week ", " 95%  Resets in 4d 4h")
 	assertNotContains(t, codex, "may be out of date")
 
-	// Stale: flagged, explained with the service's reason; a passed reset
-	// reads "Resets now"; the " limit" suffix is dropped from the label.
+	// Stale: flagged, explained with the service's reason. The window reset
+	// after it was read, so its old 71% is not shown as current usage; the
+	// " limit" suffix is dropped from the label.
 	claude := block("Claude Code")
 	assertContains(t, claude, "Claude Code · Max", "◐ Stale · Updated 3h ago",
-		"may be out of date; it updates while the CLI runs (snapshot is 3h old)", " 71%  Resets now")
-	assertNotContains(t, claude, "5h limit")
+		"may be out of date; it updates while the CLI runs (snapshot is 3h old)", "   –  Reset, no new data")
+	assertNotContains(t, claude, "5h limit", "71%", "Resets now", "█")
 
 	// Extra usage (Kimi Code) and a window without a reset time.
 	kimi := block("Kimi Code")
@@ -242,6 +243,33 @@ func TestQuotasNarrowTerminalsDropTheResetTextNotTheBar(t *testing.T) {
 	assertNotContains(t, narrow, "Resets in")
 }
 
+// Claude's weekly window on 2026-12-31: read at 100% on the 28th, reset on the
+// 29th at 20:00 UTC, nothing read since. It showed as 100% used, in red.
+func TestQuotaReadBeforeItsResetIsNotCurrentUsage(t *testing.T) {
+	reset := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	window := quota.Window{ID: "weekly", UsedPercent: 100, WindowMinutes: 10080, ResetsAt: reset.Unix()}
+	claude := quota.ProviderQuota{Provider: quota.ProviderClaude, Status: quota.StatusStale, AsOfMS: reset.Add(-35 * time.Hour).UnixMilli(), Windows: []quota.Window{window}}
+
+	if quotaResetLapsed(claude, window, reset.Add(-time.Minute)) {
+		t.Error("the reading still holds before the reset")
+	}
+	if !quotaResetLapsed(claude, window, reset.Add(40*time.Hour)) {
+		t.Error("the reading describes the window that ended")
+	}
+	if _, ok := quotaBusiestWindow(claude, reset.Add(40*time.Hour)); ok {
+		t.Error("a lapsed window must not count as the busiest")
+	}
+	// A reading taken after that reset is current, whatever its timestamp says.
+	claude.AsOfMS = reset.Add(time.Minute).UnixMilli()
+	if quotaResetLapsed(claude, window, reset.Add(2*time.Minute)) {
+		t.Error("a reading newer than the reset is current")
+	}
+	// Without a reset time there is nothing to compare against.
+	if quotaResetLapsed(claude, quota.Window{UsedPercent: 40}, reset) {
+		t.Error("a window without a reset time never lapses")
+	}
+}
+
 func TestOverviewQuotaStripShowsTheBusiestWindowPerProvider(t *testing.T) {
 	s := newStyles()
 	state := quotaState{resp: sampleQuotas(), loaded: true}
@@ -250,10 +278,11 @@ func TestOverviewQuotaStripShowsTheBusiestWindowPerProvider(t *testing.T) {
 		t.Fatalf("strip = %d rows at 134 columns, want 1:\n%s", len(strip), plainLines(strip))
 	}
 	text := plainLines(strip)
-	// Codex: week (95%) beats 5h (42%). Stale data is labelled. Providers with
-	// nothing to report (MiniMax, not set up) stay out of the summary.
-	assertContains(t, text, "Quotas", "Codex week 95%", "Claude Code 5h 71% stale", "Kimi Code week 3%")
-	assertNotContains(t, text, "42%", "MiniMax")
+	// Codex: week (95%) beats 5h (42%). A provider whose only window reset after
+	// it was read has no current figure. Providers with nothing to report
+	// (MiniMax, not set up) stay out of the summary.
+	assertContains(t, text, "Quotas", "Codex week 95%", "Claude Code 5h reset", "Kimi Code week 3%")
+	assertNotContains(t, text, "42%", "71%", "MiniMax")
 
 	// The narrowest content area (a 60-column terminal) wraps onto a second
 	// row, never wider than the view.
@@ -262,7 +291,7 @@ func TestOverviewQuotaStripShowsTheBusiestWindowPerProvider(t *testing.T) {
 	if len(wrapped) != 2 {
 		t.Errorf("narrow strip = %d rows, want 2:\n%s", len(wrapped), plainLines(wrapped))
 	}
-	assertContains(t, plainLines(wrapped), "Codex week 95%", "Claude Code 5h 71% stale", "Kimi Code week 3%")
+	assertContains(t, plainLines(wrapped), "Codex week 95%", "Claude Code 5h reset", "Kimi Code week 3%")
 
 	// More providers than two rows hold: the rest are counted, and a provider
 	// is shown whole or not at all.
@@ -290,7 +319,9 @@ func TestOverviewQuotaStripShowsTheBusiestWindowPerProvider(t *testing.T) {
 	if !strings.Contains(joined(strip), s.Danger.Bold(true).Render("95%")) {
 		t.Error("95% should be drawn in the danger tone")
 	}
-	if !strings.Contains(joined(strip), s.Warn.Bold(true).Render("71%")) {
+	upcoming := quotaState{resp: sampleQuotas(), loaded: true}
+	upcoming.resp.Providers[1].Windows[0].ResetsAt = testNow.Add(time.Hour).Unix()
+	if !strings.Contains(joined(renderQuotaStrip(s, 134, upcoming, true)), s.Warn.Bold(true).Render("71%")) {
 		t.Error("71% should be drawn in the warning tone")
 	}
 	if !strings.Contains(joined(strip), s.Success.Bold(true).Render("3%")) {

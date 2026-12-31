@@ -106,6 +106,19 @@ func quotaResetLabel(w quota.Window, now time.Time) string {
 	return "Resets in " + countdown
 }
 
+// quotaResetLapsed reports whether a window has reset since its percentage was
+// read. That percentage describes the window that ended, not the current one,
+// so it must not be shown as today's usage.
+func quotaResetLapsed(q quota.ProviderQuota, w quota.Window, now time.Time) bool {
+	if w.ResetsAt <= 0 || now.Before(time.Unix(w.ResetsAt, 0)) {
+		return false
+	}
+	return q.AsOfMS < w.ResetsAt*1000
+}
+
+// quotaLapsedLabel replaces the reset countdown of such a window.
+const quotaLapsedLabel = "Reset, no new data"
+
 // clampPercent keeps a provider-reported percentage in the drawable 0..100
 // range (providers may report above 100, below 0, or NaN).
 func clampPercent(v float64) float64 {
@@ -172,18 +185,23 @@ func quotaProviderLabel(q quota.ProviderQuota) string {
 }
 
 // quotaBusiestWindow returns the provider's most-used window: the one a
-// monitor cares about, because it is the limit that will bite first.
-func quotaBusiestWindow(q quota.ProviderQuota) (quota.Window, bool) {
-	if q.Status == quota.StatusUnavailable || len(q.Windows) == 0 {
+// monitor cares about, because it is the limit that will bite first. Windows
+// that reset after they were read do not compete: their usage is unknown.
+func quotaBusiestWindow(q quota.ProviderQuota, now time.Time) (quota.Window, bool) {
+	if q.Status == quota.StatusUnavailable {
 		return quota.Window{}, false
 	}
-	best := q.Windows[0]
-	for _, w := range q.Windows[1:] {
-		if clampPercent(w.UsedPercent) > clampPercent(best.UsedPercent) {
-			best = w
+	var best quota.Window
+	found := false
+	for _, w := range q.Windows {
+		if quotaResetLapsed(q, w, now) {
+			continue
+		}
+		if !found || clampPercent(w.UsedPercent) > clampPercent(best.UsedPercent) {
+			best, found = w, true
 		}
 	}
-	return best, true
+	return best, found
 }
 
 // quotaNow is the clock for reset countdowns: the moment the response was
@@ -272,6 +290,12 @@ func renderQuotaProvider(s styles, width int, q quota.ProviderQuota, labelWidth 
 		barWidth = clamp(width-2-labelWidth-1-1-percentWidth, 4, quotaBarMaxWidth)
 	}
 	for _, w := range q.Windows {
+		if quotaResetLapsed(q, w, countdownNow) {
+			row := "  " + s.Text.Render(padRight(quotaWindowLabel(w), labelWidth)) + " " +
+				s.Muted.Render(strings.Repeat("░", barWidth)+" "+padLeft("–", percentWidth)+"  "+quotaLapsedLabel)
+			lines = append(lines, clipLine(row, width))
+			continue
+		}
 		used := clampPercent(w.UsedPercent)
 		tone := quotaToneStyle(s, used)
 		filled := clamp(int(math.Round(used/100*float64(barWidth))), 0, barWidth)
@@ -361,7 +385,7 @@ func quotaScrollMax(s styles, width, height int, state quotaState, now time.Time
 func renderQuotas(s styles, width, height int, state quotaState, hasProvider bool, now time.Time) []string {
 	head := []string{
 		s.PanelTitle.Render("Quotas"),
-		s.Muted.Render(truncateWithEllipsis("Live subscription usage — not affected by the time range", width)),
+		s.Muted.Render(truncateWithEllipsis("Subscription usage — not affected by the time range", width)),
 		"",
 	}
 	rows := quotaHeadRows(height)
@@ -414,10 +438,15 @@ func renderQuotaStrip(s styles, width int, state quotaState, hasProvider bool) [
 		return []string{title + s.Muted.Render("  loading…")}
 	}
 
+	// Without a fetch time nothing counts as lapsed; the service always sets it.
+	now := quotaNow(state.resp, time.Time{})
 	chunks := make([]string, 0, len(state.resp.Providers))
 	for _, q := range state.resp.Providers {
-		w, ok := quotaBusiestWindow(q)
+		w, ok := quotaBusiestWindow(q, now)
 		if !ok {
+			if q.Status != quota.StatusUnavailable && len(q.Windows) > 0 {
+				chunks = append(chunks, s.Text.Render(quotaProviderLabel(q))+s.Muted.Render(" "+quotaWindowLabel(q.Windows[0])+" reset"))
+			}
 			continue
 		}
 		used := clampPercent(w.UsedPercent)

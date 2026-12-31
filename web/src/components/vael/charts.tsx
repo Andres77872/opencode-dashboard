@@ -444,19 +444,20 @@ export function Donut({ segments = [], size = 150, thickness = 16, centerTop = '
   )
 }
 
-/** Progress ring showing percent-of-budget with a centered mono percentage. @category Charts */
-export function BudgetRing({ pct = 0, size = 132, thickness = 12, tone = 'var(--accent)', label = '' }: { pct?: number; size?: number; thickness?: number; tone?: string; label?: string }) {
+/** Progress ring showing percent-of-budget with a centered mono percentage; null draws an empty ring with a dash. @category Charts */
+export function BudgetRing({ pct = 0, size = 132, thickness = 12, tone = 'var(--accent)', label = '' }: { pct?: number | null; size?: number; thickness?: number; tone?: string; label?: string }) {
   const r = (size - thickness) / 2
   const c = 2 * Math.PI * r
-  const dash = (Math.min(100, pct) / 100) * c
+  const dash = (Math.min(100, pct ?? 0) / 100) * c
   return (
     <div style={{ position: 'relative', width: size, height: size }}>
       <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--ink-700)" strokeWidth={thickness} />
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={tone} strokeWidth={thickness} strokeDasharray={`${dash} ${c - dash}`} strokeLinecap="round" />
+        {/* A round cap on an empty arc would still draw a dot. */}
+        {dash > 0 && <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={tone} strokeWidth={thickness} strokeDasharray={`${dash} ${c - dash}`} strokeLinecap="round" />}
       </svg>
       <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{ font: '700 24px/1 var(--font-mono)', color: 'var(--fg-primary)' }}>{pct}%</div>
+        <div style={{ font: '700 24px/1 var(--font-mono)', color: 'var(--fg-primary)' }}>{pct === null ? '–' : `${pct}%`}</div>
         <div style={{ font: '600 10px/1 var(--font-ui)', letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--fg-muted)', marginTop: 4 }}>{label}</div>
       </div>
     </div>

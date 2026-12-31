@@ -85,7 +85,8 @@ place that fetches, caches and refreshes:
 - Results live in an app-wide cache (`lib/resource-cache.ts`), so returning to
   a view shows its data at once.
 - It is stale-while-revalidate. A refresh — the button, a finished database
-  sync, or coming back to the tab after a minute — refetches in the background
+  sync, every minute while the page is visible, or coming back to the tab after
+  a minute — refetches in the background
   and never blanks what is on screen. `loading` can be true while `data` is
   set: render the skeleton only when there is no data yet.
 - A change of scope (source, period) aborts the in-flight request.
@@ -94,6 +95,11 @@ place that fetches, caches and refreshes:
 "one endpoint per source and period" case; give each endpoint its own
 `cacheId`. `DashboardContext` carries the refresh generation (`refreshNonce`)
 and `requestRefresh()`.
+
+The periodic refresh lives in `App.tsx` and its rules in `lib/auto-refresh.ts`. It
+skips a beat while a request is running or a modal is open. A view that is slow
+to load or that holds a form calls `useHoldAutoRefresh()` to opt out while it is
+mounted. Relative times such as "2m ago" need `useNow()` to keep counting.
 
 ## Layout
 

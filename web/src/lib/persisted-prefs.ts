@@ -1,16 +1,17 @@
 import { isDailyPeriod, isSourceID, isValidCustomRange, type SourceID } from '../types/api.ts'
 
 /**
- * Best-effort persistence for the two global dashboard filters — the selected data
- * source and the time range. These are URL-driven first; localStorage is the seed
- * that restores the last choice on a cold load (and a safety net for cross-view
- * navigation when the URL is bare). Every access is guarded so a disabled or
+ * Best-effort persistence for the dashboard's global choices: the selected data
+ * source, the time range and whether an open page refreshes by itself. The first
+ * two are URL-driven; localStorage is the seed that restores the last choice on a
+ * cold load (and a safety net for cross-view navigation when the URL is bare). Every access is guarded so a disabled or
  * throwing localStorage (private mode, sandboxed iframe, quota) is a no-op rather
  * than a crash, and so the module is inert under non-browser test runners.
  */
 
 const SOURCE_KEY = 'ocd:source'
 const PERIOD_KEY = 'ocd:period'
+const AUTO_REFRESH_KEY = 'ocd:auto-refresh'
 
 function getStorage(): Storage | null {
   try {
@@ -93,4 +94,15 @@ export function getStoredPeriod(): StoredPeriod | null {
 
 export function setStoredPeriod(value: StoredPeriod): void {
   writeRaw(PERIOD_KEY, JSON.stringify(value))
+}
+
+// ── Periodic refresh ────────────────────────────────────────────────
+
+/** On unless it was turned off. */
+export function getStoredAutoRefresh(): boolean {
+  return readRaw(AUTO_REFRESH_KEY) !== 'off'
+}
+
+export function setStoredAutoRefresh(enabled: boolean): void {
+  writeRaw(AUTO_REFRESH_KEY, enabled ? 'on' : 'off')
 }

@@ -3,6 +3,8 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { DashboardLayout } from './components/layout/dashboard-layout'
 import { DashboardProvider } from './components/layout/dashboard-provider'
 import { getSources, withBypassCache } from './lib/api'
+import { AUTO_REFRESH_CHECK_MS, shouldAutoRefresh } from './lib/auto-refresh'
+import { getStoredAutoRefresh, setStoredAutoRefresh } from './lib/persisted-prefs'
 import { useSourceState } from './lib/use-source-state'
 import type { SourceListResponse } from './types/api'
 
@@ -63,6 +65,9 @@ function App() {
   const [sourceMetadataLoading, setSourceMetadataLoading] = useState(true)
   const [sourceMetadataError, setSourceMetadataError] = useState<string | null>(null)
   const lastRefreshAtRef = useRef(0)
+  const [announceRefresh, setAnnounceRefresh] = useState(false)
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(getStoredAutoRefresh)
+  const autoRefreshHoldsRef = useRef(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -90,10 +95,27 @@ function App() {
     return () => controller.abort()
   }, [sourcesTick])
 
-  const requestRefresh = useCallback(() => {
+  const refresh = useCallback((announce: boolean) => {
     lastRefreshAtRef.current = Date.now()
+    setAnnounceRefresh(announce)
     setSourcesTick(value => value + 1)
     setRefreshTick(value => value + 1)
+  }, [])
+  const requestRefresh = useCallback(() => refresh(true), [refresh])
+
+  const setAutoRefresh = useCallback((enabled: boolean) => {
+    setStoredAutoRefresh(enabled)
+    setAutoRefreshEnabled(enabled)
+  }, [])
+
+  const holdAutoRefresh = useCallback(() => {
+    autoRefreshHoldsRef.current += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      autoRefreshHoldsRef.current -= 1
+    }
   }, [])
 
   const trackRefresh = useCallback(() => {
@@ -116,7 +138,7 @@ function App() {
     const refreshIfStale = () => {
       if (document.visibilityState !== 'visible') return
       if (Date.now() - lastRefreshAtRef.current < FOCUS_REFRESH_AFTER_MS) return
-      requestRefresh()
+      refresh(false)
     }
     window.addEventListener('focus', refreshIfStale)
     document.addEventListener('visibilitychange', refreshIfStale)
@@ -124,10 +146,36 @@ function App() {
       window.removeEventListener('focus', refreshIfStale)
       document.removeEventListener('visibilitychange', refreshIfStale)
     }
-  }, [requestRefresh])
+  }, [refresh])
 
   const sourceState = useSourceState(sourceMetadata)
   const isRefreshing = inFlight > 0
+
+  // An open, visible page keeps itself current, like the TUI.
+  const busyRef = useRef(false)
+  useEffect(() => {
+    busyRef.current = isRefreshing
+  }, [isRefreshing])
+  useEffect(() => {
+    if (!autoRefreshEnabled) return
+    const id = window.setInterval(() => {
+      const due = shouldAutoRefresh({
+        enabled: true,
+        visible: document.visibilityState === 'visible',
+        busy: busyRef.current,
+        held: autoRefreshHoldsRef.current > 0,
+        modalOpen: document.querySelector('[aria-modal="true"]') !== null,
+        sinceLastRefreshMs: Date.now() - lastRefreshAtRef.current,
+      })
+      if (due) refresh(false)
+    }, AUTO_REFRESH_CHECK_MS)
+    return () => window.clearInterval(id)
+  }, [autoRefreshEnabled, refresh])
+
+  const autoRefresh = useMemo(
+    () => ({ enabled: autoRefreshEnabled, setEnabled: setAutoRefresh, hold: holdAutoRefresh }),
+    [autoRefreshEnabled, holdAutoRefresh, setAutoRefresh],
+  )
 
   const contextValue = useMemo(
     () => ({
@@ -138,13 +186,15 @@ function App() {
       setLastUpdatedAt,
       trackRefresh,
       updateSourceMetadata,
+      announceRefresh,
+      autoRefresh,
       sourceMetadata,
       sourceMetadataLoading,
       sourceMetadataError,
       sources: sourceMetadata?.sources ?? [],
       ...sourceState,
     }),
-    [isRefreshing, lastUpdatedAt, refreshTick, requestRefresh, sourceMetadata, sourceMetadataError, sourceMetadataLoading, sourceState, trackRefresh, updateSourceMetadata],
+    [announceRefresh, autoRefresh, isRefreshing, lastUpdatedAt, refreshTick, requestRefresh, sourceMetadata, sourceMetadataError, sourceMetadataLoading, sourceState, trackRefresh, updateSourceMetadata],
   )
 
   return (

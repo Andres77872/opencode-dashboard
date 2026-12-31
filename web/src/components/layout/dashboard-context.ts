@@ -1,6 +1,13 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useEffect } from 'react'
 import type { SourceID, SourceInfo, SourceListResponse } from '../../types/api'
 import type { SourceStateError } from '../../lib/use-source-state'
+
+export interface AutoRefreshControl {
+  enabled: boolean
+  setEnabled: (enabled: boolean) => void
+  /** Stops the periodic refresh until the returned callback runs. */
+  hold: () => () => void
+}
 
 export interface DashboardContextValue {
   lastUpdatedAt: Date | null
@@ -14,6 +21,9 @@ export interface DashboardContextValue {
    */
   trackRefresh: () => () => void
   setLastUpdatedAt: (value: Date | null) => void
+  /** True while the last refresh was asked for, so its result is announced; a periodic one is silent. */
+  announceRefresh?: boolean
+  autoRefresh?: AutoRefreshControl
   updateSourceMetadata?: (metadata: SourceListResponse) => void
   sourceMetadata: SourceListResponse | null
   sourceMetadataLoading: boolean
@@ -36,4 +46,10 @@ export function useDashboardContext() {
   }
 
   return context
+}
+
+/** Keeps the page from refreshing by itself while the caller is mounted and `active`. */
+export function useHoldAutoRefresh(active = true) {
+  const hold = useDashboardContext().autoRefresh?.hold
+  useEffect(() => (active ? hold?.() : undefined), [active, hold])
 }

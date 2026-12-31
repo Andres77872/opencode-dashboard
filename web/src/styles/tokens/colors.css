@@ -25,8 +25,10 @@
   /* ---- Foreground (cool gray, never pure white) ---- */
   --fg-primary: #e9edf3;
   --fg-secondary: #aab3c0;
-  --fg-muted: #727c8b;
-  --fg-faint: #4a525f;
+  /* Both carry small text, so they keep 4.5:1 on every surface up to
+     --ink-700 (popovers). */
+  --fg-muted: #929cab;
+  --fg-faint: #7f8998;
   --fg-on-accent: #07101f;
 
   /* ---- Blue — the single signal accent ---- */

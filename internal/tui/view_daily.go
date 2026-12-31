@@ -13,7 +13,7 @@ import (
 // Daily row geometry: "> " gutter, date, trend glyph, bar, value, and as many
 // of the other metrics as the terminal has room for beside a readable bar.
 const (
-	dailyValueWidth     = 10 // "~$12345.67"
+	dailyValueWidth     = 11 // "~$12345.67+"
 	dailySecondaryWidth = 11 // "999.9k sess"
 	dailyBarMaxWidth    = 60 // keeps values next to their bars on wide terminals
 	dailyBarMinWidth    = 30 // the bar keeps at least this much before a column is added
@@ -88,23 +88,21 @@ func renderDaily(s styles, width, height int, daily stats.DailyStats, period str
 	}
 	barWidth = clamp(barWidth-secondaries*(1+dailySecondaryWidth), 4, dailyBarMaxWidth)
 
-	// The legend explains the cost markers on screen. Cost shown as the bars'
-	// metric carries every marker; as an extra column it is plain text, where
-	// only the "~" of an estimate needs explaining.
-	costSeen := map[stats.CostStatus]bool{}
+	// The legend explains the cost markers on screen.
+	var costSeen costMark
 	costColumn := false
 	for _, other := range dailySecondaryMetrics(metric, secondaries) {
 		costColumn = costColumn || other == dailyMetricCost
 	}
 	if metric == dailyMetricCost || costColumn {
 		for _, day := range daily.Days {
-			status := resolveCostStatus(day.CostStatus, day.CostProvenance)
-			if metric == dailyMetricCost || status == stats.CostApproximate || status == stats.CostEstimatedAPIEquivalent {
-				costSeen[status] = true
-			}
+			costSeen = costSeen.or(costMarkOf(day.CostStatus, day.CostProvenance))
 		}
 	}
-	legend := provenanceLegendFor(s, width, costSeen)
+	if metric != dailyMetricCost {
+		costSeen.missing = false // the extra column spells "Unknown" out
+	}
+	legend := renderProvenanceLegend(s, width, costSeen)
 
 	rowBudget, showKPI, showFooter := dailyRowsBudget(width, height, legend != "")
 	blocks := []block{{lines: []string{
@@ -364,16 +362,23 @@ func renderDailyTrendGlyph(s styles, days []stats.DayStats, index int, metric da
 }
 
 func renderDailyDelta(current, previous stats.DayStats, metric dailyMetric) string {
-	if metric == dailyMetricCost && (resolveCostStatus(current.CostStatus, current.CostProvenance) == stats.CostMissing || resolveCostStatus(previous.CostStatus, previous.CostProvenance) == stats.CostMissing) {
+	mark := costMarkOf(current.CostStatus, current.CostProvenance).or(costMarkOf(previous.CostStatus, previous.CostProvenance))
+	if metric == dailyMetricCost && mark.missing {
 		return "Unknown"
 	}
+	// "+" says a total falls short; a difference of two totals can be off
+	// either way, so only the estimate marker applies to it.
+	mark.partial = false
 	delta := dailyMetricValue(current, metric) - dailyMetricValue(previous, metric)
-	status := mergeCostStatus(resolveCostStatus(current.CostStatus, current.CostProvenance), resolveCostStatus(previous.CostStatus, previous.CostProvenance))
+	amount := renderDailyMetricValue(metric, math.Abs(delta), true)
+	if metric == dailyMetricCost {
+		amount = mark.text(math.Abs(delta), false)
+	}
 	switch {
 	case delta > 0:
-		return "↑ " + renderDailyMetricValueWithProvenance(metric, delta, status, nil, true)
+		return "↑ " + amount
 	case delta < 0:
-		return "↓ " + renderDailyMetricValueWithProvenance(metric, math.Abs(delta), status, nil, true)
+		return "↓ " + amount
 	default:
 		return "→ flat"
 	}

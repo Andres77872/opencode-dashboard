@@ -144,13 +144,15 @@ func fitInt(v int64, width int) string {
 func renderModels(s styles, width, height int, items []stats.ModelEntry, total int, state tableViewState) []string {
 	var totalSessions, totalMessages, maxTokens int64
 	totalCost := 0.0
-	costSeen := map[stats.CostStatus]bool{}
+	var costSeen costMark
+	var costTotal costTally
 	for _, item := range items {
 		totalSessions += item.Sessions
 		totalMessages += item.Messages
 		totalCost += item.Cost
 		maxTokens = max(maxTokens, totalTokenStats(item.Tokens))
-		costSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
+		costSeen = costSeen.or(costMarkOf(item.CostStatus, item.CostProvenance))
+		costTotal.add(item.CostStatus, item.CostProvenance)
 	}
 	avgCostPerMsg := 0.0
 	if totalMessages > 0 {
@@ -169,7 +171,7 @@ func renderModels(s styles, width, height int, items []stats.ModelEntry, total i
 			}
 			return formatMoneyProv(s, avg, m.CostStatus, m.CostProvenance, true)
 		}},
-		{title: "COST", width: 10, right: true, cell: func(m stats.ModelEntry) string {
+		{title: "COST", width: 11, right: true, cell: func(m stats.ModelEntry) string {
 			return formatMoneyProv(s, m.Cost, m.CostStatus, m.CostProvenance, true)
 		}},
 		{title: "SHARE", width: 12, right: true, from: 100, cell: func(m stats.ModelEntry) string {
@@ -211,7 +213,7 @@ func renderModels(s styles, width, height int, items []stats.ModelEntry, total i
 			return renderTableRows(s, cols, items, state.cursor, limit)
 		},
 		empty:       "No assistant model usage found.",
-		legend:      provenanceLegendFor(s, width, costSeen),
+		legend:      renderProvenanceLegend(s, width, costSeen),
 		filterMode:  state.filterMode,
 		filterDraft: state.filterDraft,
 	}
@@ -221,28 +223,14 @@ func renderModels(s styles, width, height int, items []stats.ModelEntry, total i
 	if len(items) > 0 {
 		tab.kpis = []kpi{
 			{"Models", formatInt(int64(len(items)))},
-			{"Cost", formatMoney(totalCost)},
+			{"Cost", costTotal.mark().text(totalCost, false)},
 			{"Sessions", formatInt(totalSessions)},
-			{"Avg $/msg", formatMoney(avgCostPerMsg)},
+			{"Avg $/msg", costTotal.mark().text(avgCostPerMsg, false)},
 		}
 	}
 	budget, _, _ := tableRowsBudget(width, height, tab)
 	tab.status = tableStatus(state, len(items), total, budget, "models")
 	return renderTableTab(s, width, height, tab)
-}
-
-// provenanceLegendFor renders the legend from a set of seen cost statuses.
-func provenanceLegendFor(s styles, width int, seen map[stats.CostStatus]bool) string {
-	statuses := make([]stats.CostStatus, 0, len(seen))
-	for st := range seen {
-		if !isPlainCost(st) {
-			statuses = append(statuses, st)
-		}
-	}
-	if len(statuses) == 0 {
-		return ""
-	}
-	return renderProvenanceLegend(s, width, statuses...)
 }
 
 func renderTools(s styles, width, height int, items []stats.ToolEntry, total int, state tableViewState) []string {
@@ -307,12 +295,14 @@ func renderTools(s styles, width, height int, items []stats.ToolEntry, total int
 func renderProjects(s styles, width, height int, items []stats.ProjectEntry, total int, state tableViewState) []string {
 	var totalSessions, totalMessages int64
 	totalCost := 0.0
-	costSeen := map[stats.CostStatus]bool{}
+	var costSeen costMark
+	var costTotal costTally
 	for _, item := range items {
 		totalSessions += item.Sessions
 		totalMessages += item.Messages
 		totalCost += item.Cost
-		costSeen[resolveCostStatus(item.CostStatus, item.CostProvenance)] = true
+		costSeen = costSeen.or(costMarkOf(item.CostStatus, item.CostProvenance))
+		costTotal.add(item.CostStatus, item.CostProvenance)
 	}
 
 	cols := fitColumns([]tableColumn[stats.ProjectEntry]{
@@ -322,7 +312,7 @@ func renderProjects(s styles, width, height int, items []stats.ProjectEntry, tot
 		{title: "TOK", width: 7, right: true, from: 70, cell: func(p stats.ProjectEntry) string {
 			return formatCompactInt(totalTokenStats(p.Tokens))
 		}},
-		{title: "COST", width: 10, right: true, cell: func(p stats.ProjectEntry) string {
+		{title: "COST", width: 11, right: true, cell: func(p stats.ProjectEntry) string {
 			return formatMoneyProv(s, p.Cost, p.CostStatus, p.CostProvenance, true)
 		}},
 		{title: "SHARE", width: 12, right: true, from: 96, cell: func(p stats.ProjectEntry) string {
@@ -346,7 +336,7 @@ func renderProjects(s styles, width, height int, items []stats.ProjectEntry, tot
 			return renderTableRows(s, cols, items, state.cursor, limit)
 		},
 		empty:       "No project activity found.",
-		legend:      provenanceLegendFor(s, width, costSeen),
+		legend:      renderProvenanceLegend(s, width, costSeen),
 		filterMode:  state.filterMode,
 		filterDraft: state.filterDraft,
 	}
@@ -358,7 +348,7 @@ func renderProjects(s styles, width, height int, items []stats.ProjectEntry, tot
 			{"Projects", formatInt(int64(len(items)))},
 			{"Sessions", formatInt(totalSessions)},
 			{"Messages", formatInt(totalMessages)},
-			{"Cost", formatMoney(totalCost)},
+			{"Cost", costTotal.mark().text(totalCost, false)},
 		}
 	}
 	budget, _, _ := tableRowsBudget(width, height, tab)
@@ -370,29 +360,28 @@ func renderSessions(s styles, width, height int, list stats.SessionList, state s
 	// Cost headlines cover the sessions whose cost is known; one unknown
 	// session must not drag the average toward zero.
 	pageCost, maxCost := 0.0, 0.0
-	var avgStatus, maxCostStatus stats.CostStatus
-	var maxCostProvenance *stats.CostProvenance
+	var avgMark, maxMark costMark
 	var pageMessages int64
 	known := 0
-	costSeen := map[stats.CostStatus]bool{}
+	var costSeen costMark
 	for _, item := range list.Sessions {
 		pageMessages += item.MessageCount
-		status := resolveCostStatus(item.CostStatus, item.CostProvenance)
-		costSeen[status] = true
-		if status == stats.CostMissing {
+		mark := costMarkOf(item.CostStatus, item.CostProvenance)
+		costSeen = costSeen.or(mark)
+		if mark.missing {
 			continue
 		}
 		known++
 		pageCost += item.Cost
-		avgStatus = mergeCostStatus(avgStatus, status)
+		avgMark = avgMark.or(mark)
 		if known == 1 || item.Cost > maxCost {
-			maxCost, maxCostStatus, maxCostProvenance = item.Cost, item.CostStatus, item.CostProvenance
+			maxCost, maxMark = item.Cost, mark
 		}
 	}
 	pageAvg, pageMax := "Unknown", "Unknown"
 	if known > 0 {
-		pageAvg = plainCostProv(pageCost/float64(known), avgStatus, nil)
-		pageMax = plainCostProv(maxCost, maxCostStatus, maxCostProvenance)
+		pageAvg = avgMark.text(pageCost/float64(known), false)
+		pageMax = maxMark.text(maxCost, false)
 	}
 
 	// The page is ordered by start time (newest/oldest), so that is the time
@@ -420,7 +409,7 @@ func renderSessions(s styles, width, height int, list stats.SessionList, state s
 			return started.Local().Format(timeLayout)
 		}},
 		{title: "MSG", width: 6, right: true, cell: func(e stats.SessionEntry) string { return fitInt(e.MessageCount, 6) }},
-		{title: "COST", width: 10, right: true, cell: func(e stats.SessionEntry) string {
+		{title: "COST", width: 11, right: true, cell: func(e stats.SessionEntry) string {
 			return formatMoneyProv(s, e.Cost, e.CostStatus, e.CostProvenance, true)
 		}},
 		{title: "SHARE", width: 12, right: true, from: 110, cell: func(e stats.SessionEntry) string {
@@ -437,7 +426,7 @@ func renderSessions(s styles, width, height int, list stats.SessionList, state s
 			return renderTableRows(s, cols, list.Sessions, state.cursor, limit)
 		},
 		empty:       "No sessions in this range.",
-		legend:      provenanceLegendFor(s, width, costSeen),
+		legend:      renderProvenanceLegend(s, width, costSeen),
 		filterMode:  state.filterMode,
 		filterDraft: state.filterDraft,
 	}

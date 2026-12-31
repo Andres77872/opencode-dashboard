@@ -423,33 +423,58 @@ func TestRelativeTimeMatchesTheWebWording(t *testing.T) {
 	}
 }
 
-func TestMergeCostStatus(t *testing.T) {
-	est, rep := stats.CostEstimatedAPIEquivalent, stats.CostReported
-	tests := []struct{ a, b, want stats.CostStatus }{
-		{est, est, est},
-		{est, "", est},
-		{"", rep, rep},
-		{est, rep, stats.CostMixed},
-		{"", "", ""},
+// Codex over 7 days on 2026-12-31: 64,952 requests priced at API rates and
+// 8,883 for models without a published price. The aggregate's status is
+// "mixed", which used to drop the estimate marker from the largest figures.
+func TestMixedCostsDiscloseEstimatesAndGaps(t *testing.T) {
+	codex := &stats.CostProvenance{Status: stats.CostMixed, ComputedCount: 64952, EstimatedCount: 64952, MissingCount: 8883}
+	if got := plainCostProv(14187.58, stats.CostMixed, codex); got != "~$14187.58+" {
+		t.Errorf("estimated total with a 12%% gap = %q, want ~$14187.58+", got)
 	}
-	for _, tt := range tests {
-		if got := mergeCostStatus(tt.a, tt.b); got != tt.want {
-			t.Errorf("mergeCostStatus(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
-		}
+	// Claude Code over the same days: 50 of 72,858 requests without usage. The
+	// gap is far below what would change the reading, and nothing is estimated.
+	claude := &stats.CostProvenance{Status: stats.CostMixed, ComputedCount: 72808, MissingCount: 50}
+	if got := plainCostProv(9031.77, stats.CostMixed, claude); got != "$9031.77" {
+		t.Errorf("computed total with a 0.07%% gap = %q, want $9031.77", got)
+	}
+	claude.MissingCount = 7300
+	if got := plainCostProv(9031.77, stats.CostMixed, claude); got != "$9031.77+" {
+		t.Errorf("computed total with a 9%% gap = %q, want $9031.77+", got)
+	}
+}
+
+func TestCostTallyMarksTotalsFromTheirRows(t *testing.T) {
+	var none costTally
+	if got := none.mark(); got != (costMark{}) {
+		t.Errorf("empty tally = %+v, want no marks", got)
+	}
+
+	// The Codex Models tab: priced models plus one with no published price.
+	var codex costTally
+	codex.add(stats.CostMixed, &stats.CostProvenance{ComputedCount: 64933, EstimatedCount: 64933, MissingCount: 120})
+	codex.add(stats.CostMissing, &stats.CostProvenance{MissingCount: 8763})
+	if got := codex.mark().text(14187.58, false); got != "~$14187.58+" {
+		t.Errorf("Codex models total = %q, want ~$14187.58+", got)
+	}
+
+	var unpriced costTally
+	unpriced.add(stats.CostMissing, &stats.CostProvenance{MissingCount: 3})
+	if got := unpriced.mark().text(0, false); got != "Unknown" {
+		t.Errorf("total of unpriced rows = %q, want Unknown", got)
 	}
 }
 
 func TestProvenanceLegendIsOneLineAndOnlyForMarkedCosts(t *testing.T) {
 	s := newStyles()
-	if got := renderProvenanceLegend(s, 100, stats.CostReported, stats.CostComputed, ""); got != "" {
+	if got := renderProvenanceLegend(s, 100, costMark{}); got != "" {
 		t.Errorf("plain costs need no legend, got %q", plain(got))
 	}
-	legend := renderProvenanceLegend(s, 100, stats.CostEstimatedAPIEquivalent, stats.CostMixed, stats.CostMissing)
+	legend := renderProvenanceLegend(s, 100, costMark{estimate: true, partial: true, missing: true})
 	if lipgloss.Height(legend) != 1 {
 		t.Errorf("legend is %d rows", lipgloss.Height(legend))
 	}
-	assertContains(t, plain(legend), "~ estimate, not billed spend", "● mixed", "? unknown")
-	if narrow := renderProvenanceLegend(s, 24, stats.CostEstimatedAPIEquivalent, stats.CostMixed, stats.CostMissing); lipgloss.Width(narrow) > 24 {
+	assertContains(t, plain(legend), "~ estimate, not billed spend", "+ some requests have no price", "? unknown")
+	if narrow := renderProvenanceLegend(s, 24, costMark{estimate: true, partial: true, missing: true}); lipgloss.Width(narrow) > 24 {
 		t.Errorf("legend is %d columns wide in a 24-column view", lipgloss.Width(narrow))
 	}
 }

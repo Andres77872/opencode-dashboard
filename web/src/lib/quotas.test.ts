@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { clampPercent, formatQuotaCurrency, formatResetCountdown, formatResetLabel, providerMeta, quotaSourceID, quotaTone, windowLabel } from './quotas.ts'
+import { clampPercent, formatQuotaCurrency, formatResetCountdown, formatResetLabel, isResetLapsed, providerMeta, quotaSourceID, quotaTone, windowLabel } from './quotas.ts'
 
 test('windowLabel derives from actual window duration, not the id', () => {
   assert.equal(windowLabel({ id: '5h', used_percent: 0, window_minutes: 300 }), '5h')
@@ -68,4 +68,15 @@ test('Claude Agent keeps one Claude quota linked to OpenCode', () => {
   assert.equal(quotaSourceID(quota), 'opencode')
   assert.equal(quotaSourceID({ provider: 'claude_code', label: 'Claude Code', status: 'ok' }), 'claude_code')
   assert.equal(quotaSourceID({ provider: 'minimax', label: 'MiniMax', status: 'ok' }), null)
+})
+
+test('a percentage read before its window reset is not current usage', () => {
+  // Claude's weekly window on 2026-12-31: read at 100% on the 28th, reset on the 29th at 20:00 UTC.
+  const window = { id: 'weekly', used_percent: 100, window_minutes: 10080, resets_at: 1798574400 }
+  const quota = { as_of_ms: 1798449692270 }
+  assert.equal(isResetLapsed(quota, window, 1798717883967), true)
+  assert.equal(isResetLapsed(quota, window, 1798574399000), false)
+  // A reading newer than the reset is current, and without a reset time there is nothing to compare.
+  assert.equal(isResetLapsed({ as_of_ms: 1798574401000 }, window, 1798574402000), false)
+  assert.equal(isResetLapsed(quota, { id: 'weekly', used_percent: 40 }, 1798717883967), false)
 })

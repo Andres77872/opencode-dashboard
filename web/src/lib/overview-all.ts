@@ -8,6 +8,7 @@ import type {
   SourceID,
   SourceOverview,
 } from '../types/api'
+import { sumCosts } from './cost-provenance.ts'
 import { getTokenTotal } from './token-breakdown.ts'
 
 export type TrendMetric = 'requests' | 'cost' | 'tokens'
@@ -214,22 +215,6 @@ export function modelUsageKey(sourceId: SourceID | undefined, providerIds: strin
   return JSON.stringify([sourceId ?? 'unknown', [...providerIds].sort(), normalizeModelId(modelId)])
 }
 
-function costMetadata(items: Array<Pick<ModelEntry | DimensionDayStats, 'cost_status' | 'cost_provenance'>>): {
-  status?: CostStatus
-  provenance?: CostProvenance
-} {
-  const statuses = items
-    .map((item) => item.cost_status ?? item.cost_provenance?.status)
-    .filter((status): status is CostStatus => Boolean(status))
-  if (statuses.length === 0) return {}
-
-  const status = statuses.every((candidate) => candidate === statuses[0]) ? statuses[0] : 'mixed'
-  return {
-    status,
-    provenance: items.length === 1 ? items[0].cost_provenance : undefined,
-  }
-}
-
 /**
  * Builds a bounded, chart-ready model breakdown from the complete model totals
  * and daily rows returned by overview/all?dimension=model.
@@ -276,7 +261,7 @@ export function buildModelMetricBreakdown(
   const ranked: RawModelGroup[] = [...groups.values()].map((group) => {
     const providerIds = [...group.providers].sort()
     const costItems = group.entries.length > 0 ? group.entries : group.trend
-    const metadata = costMetadata(costItems)
+    const metadata = sumCosts(costItems)
     return {
       ...group,
       id: modelUsageKey(group.sourceId, providerIds, group.modelId),
@@ -311,14 +296,7 @@ export function buildModelMetricBreakdown(
   }))
 
   if (remainder.length > 0) {
-    const remainderStatuses = remainder
-      .map((group) => group.costStatus)
-      .filter((status): status is CostStatus => Boolean(status))
-    const remainderStatus = remainderStatuses.length === 0
-      ? undefined
-      : remainderStatuses.every((candidate) => candidate === remainderStatuses[0])
-        ? remainderStatuses[0]
-        : 'mixed'
+    const remainderCost = sumCosts(remainder.map((group) => ({ cost_status: group.costStatus, cost_provenance: group.costProvenance })))
     const value = remainder.reduce((sum, group) => sum + group.value, 0)
     series.push({
       id: OTHER_MODELS_ID,
@@ -326,7 +304,8 @@ export function buildModelMetricBreakdown(
       providerIds: [],
       value,
       share: total > 0 ? value / total : 0,
-      costStatus: remainderStatus,
+      costStatus: remainderCost.status,
+      costProvenance: remainderCost.provenance,
       isOther: true,
       memberCount: remainder.length,
     })

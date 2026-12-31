@@ -41,7 +41,7 @@ type styles struct {
 	EmptyState     lipgloss.Style
 	// Cost-provenance semantics (mirrors the web markers).
 	CostApprox  lipgloss.Style
-	CostMixed   lipgloss.Style
+	CostPartial lipgloss.Style
 	CostUnknown lipgloss.Style
 }
 
@@ -64,6 +64,11 @@ const (
 )
 
 func newStyles() styles {
+	// Text drawn inside a panel or on the status bar carries its band's
+	// background itself. A terminal that ignores the colours View asks for would
+	// otherwise show it on whatever background the user has.
+	onPanel := lipgloss.NewStyle().Background(lipgloss.Color(bg1))
+	onBar := lipgloss.NewStyle().Background(lipgloss.Color(bg2))
 	return styles{
 		App: lipgloss.NewStyle().
 			Background(lipgloss.Color(bg0)).
@@ -75,13 +80,13 @@ func newStyles() styles {
 			Foreground(lipgloss.Color(text)).
 			Padding(0, 1),
 
-		StatusTitle: lipgloss.NewStyle().
+		StatusTitle: onBar.
 			Foreground(lipgloss.Color(accentBright)).
 			Bold(true),
 
-		StatusMeta: lipgloss.NewStyle().Foreground(lipgloss.Color(muted)),
+		StatusMeta: onBar.Foreground(lipgloss.Color(muted)),
 
-		StatusAccent: lipgloss.NewStyle().Foreground(lipgloss.Color(blue)),
+		StatusAccent: onBar.Foreground(lipgloss.Color(blue)),
 
 		BannerWarn: lipgloss.NewStyle().
 			Foreground(lipgloss.Color(bg0)).
@@ -145,19 +150,19 @@ func newStyles() styles {
 			BorderBackground(lipgloss.Color(bg1)).
 			Padding(0, 1),
 
-		PanelTitle: lipgloss.NewStyle().
+		PanelTitle: onPanel.
 			Foreground(lipgloss.Color(accent)).
 			Bold(true),
 
-		Muted: lipgloss.NewStyle().Foreground(lipgloss.Color(muted)),
-		Text:  lipgloss.NewStyle().Foreground(lipgloss.Color(text)),
-		Accent: lipgloss.NewStyle().
+		Muted: onPanel.Foreground(lipgloss.Color(muted)),
+		Text:  onPanel.Foreground(lipgloss.Color(text)),
+		Accent: onPanel.
 			Foreground(lipgloss.Color(accent)).
 			Bold(true),
-		Success: lipgloss.NewStyle().Foreground(lipgloss.Color(green)),
-		Danger:  lipgloss.NewStyle().Foreground(lipgloss.Color(red)),
-		Warn:    lipgloss.NewStyle().Foreground(lipgloss.Color(accent)),
-		Info:    lipgloss.NewStyle().Foreground(lipgloss.Color(blue)),
+		Success: onPanel.Foreground(lipgloss.Color(green)),
+		Danger:  onPanel.Foreground(lipgloss.Color(red)),
+		Warn:    onPanel.Foreground(lipgloss.Color(accent)),
+		Info:    onPanel.Foreground(lipgloss.Color(blue)),
 
 		MetricCard: lipgloss.NewStyle().
 			Background(lipgloss.Color(bg1)).
@@ -166,8 +171,8 @@ func newStyles() styles {
 			BorderBackground(lipgloss.Color(bg1)).
 			Padding(0, 1),
 
-		MetricLabel: lipgloss.NewStyle().Foreground(lipgloss.Color(muted)),
-		MetricValue: lipgloss.NewStyle().Foreground(lipgloss.Color(text)).Bold(true),
+		MetricLabel: onPanel.Foreground(lipgloss.Color(muted)),
+		MetricValue: onPanel.Foreground(lipgloss.Color(text)).Bold(true),
 
 		// Header strip: filled band + bold amber for strong column separation.
 		TableHeader: lipgloss.NewStyle().
@@ -225,8 +230,8 @@ func newStyles() styles {
 			Foreground(lipgloss.Color(muted)).
 			Padding(1, 2),
 
-		CostApprox:  lipgloss.NewStyle().Foreground(lipgloss.Color(accent)),
-		CostMixed:   lipgloss.NewStyle().Foreground(lipgloss.Color(blue)),
-		CostUnknown: lipgloss.NewStyle().Foreground(lipgloss.Color(muted)),
+		CostApprox:  onPanel.Foreground(lipgloss.Color(accent)),
+		CostPartial: onPanel.Foreground(lipgloss.Color(blue)),
+		CostUnknown: onPanel.Foreground(lipgloss.Color(muted)),
 	}
 }

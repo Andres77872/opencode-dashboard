@@ -29,6 +29,12 @@ func (m *model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
 	v.WindowTitle = "opencode-dashboard"
+	// The palette is dark whatever the terminal's theme is. Every styled run ends
+	// in a reset, and the cells after it fall back to the terminal's own colours:
+	// on a light theme that is near-white text on white. Bubble Tea sets these on
+	// start and restores the user's colours on exit.
+	v.BackgroundColor = lipgloss.Color(bg1)
+	v.ForegroundColor = lipgloss.Color(text)
 	return v
 }
 
@@ -125,9 +131,9 @@ func (m *model) renderStatusBar() string {
 	rng := s.StatusMeta.Render("range: ") + s.StatusAccent.Render(periodLabel(m.period)+pickerCaret(m.width))
 	state := s.StatusAccent.Render("ready")
 	if m.indexingTab() {
-		state = s.Warn.Render("indexing")
+		state = s.Warn.Background(lipgloss.Color(bg2)).Render("indexing")
 	} else if !m.srcInfo.Available && m.activeTab != tabOverview && m.activeTab != tabQuotas {
-		state = s.Danger.Render("unavailable")
+		state = s.Danger.Background(lipgloss.Color(bg2)).Render("unavailable")
 	}
 	db := ""
 	if m.srcInfo.Path != "" && m.activeTab != tabOverview && m.activeTab != tabQuotas {

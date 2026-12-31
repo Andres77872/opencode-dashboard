@@ -189,7 +189,7 @@ func TestTopSignalsShowWhatTheyAreRankedBy(t *testing.T) {
 	}
 
 	wide := plainLines(renderTopSignals(s, 65, 20, ao))
-	assertContains(t, wide, "400m tok   ~$168.43", "90m tok    $296.13", "1.5m tok     $12.25", "14.3k runs")
+	assertContains(t, wide, "400m tok    ~$168.43", "90m tok     $296.13", "1.5m tok      $12.25", "14.3k runs")
 	assertRowsFit(t, "wide signals", renderTopSignals(s, 65, 20, ao), 65, 20)
 }
 
@@ -626,16 +626,16 @@ func TestTableChromeAdaptsToHeight(t *testing.T) {
 	state := tableViewState{sortLabel: "cost"}
 
 	tall := plainLines(renderModels(s, 134, 34, items, 40, state))
-	assertContains(t, tall, "■ Models 40", "■ Cost $2632.20", "■ Sessions 820", "■ Avg $/msg $0.00")
+	assertContains(t, tall, "■ Models 40", "■ Cost ~$2632.20", "■ Sessions 820", "■ Avg $/msg ~$0.00")
 
 	medium := plainLines(renderModels(s, 94, 22, items, 40, state))
 	assertNotContains(t, medium, "■")
-	assertContains(t, medium, "Models 40", "Cost $2632.20")
+	assertContains(t, medium, "Models 40", "Cost ~$2632.20")
 
 	// With almost no room the headline numbers go; the table and status stay.
 	tiny := renderModels(s, 74, 8, items, 40, state)
 	assertRowsFit(t, "tiny models", tiny, 74, 8)
-	assertNotContains(t, plainLines(tiny), "Cost $2632.20")
+	assertNotContains(t, plainLines(tiny), "Cost ~$2632.20")
 	assertContains(t, plainLines(tiny), "MODEL", "> provider/", "40 of 40 models • sort: cost • rows 1-")
 
 	// The multi-row leader cards of the old layout are gone at every size.

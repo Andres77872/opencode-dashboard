@@ -3,14 +3,16 @@
    the Overview page (QuotasSection). */
 import { Icon } from '../vael'
 import { refreshQuotas, useQuotas } from '../../lib/use-quotas'
-import { clampPercent, formatQuotaCurrency, formatResetCountdown, providerMeta, quotaTone, windowLabel } from '../../lib/quotas'
+import { clampPercent, formatQuotaCurrency, formatResetCountdown, isResetLapsed, providerMeta, quotaTone, windowLabel } from '../../lib/quotas'
 import { formatRelativeTime } from '../../lib/format'
 import type { ProviderQuota, QuotaWindow } from '../../types/api'
 
-function QuotaBar({ window: win, now }: { window: QuotaWindow; now: number }) {
-  const used = clampPercent(win.used_percent)
-  const countdown = win.resets_at ? formatResetCountdown(win.resets_at, now) : ''
-  const resetTitle = win.resets_at ? `${Math.round(used)}% used · resets ${new Date(win.resets_at * 1000).toLocaleString()}` : `${Math.round(used)}% used`
+function QuotaBar({ window: win, now, lapsed }: { window: QuotaWindow; now: number; lapsed: boolean }) {
+  const used = lapsed ? 0 : clampPercent(win.used_percent)
+  const countdown = lapsed ? 'no new data' : win.resets_at ? formatResetCountdown(win.resets_at, now) : ''
+  const resetTitle = lapsed && win.resets_at
+    ? `Reset ${new Date(win.resets_at * 1000).toLocaleString()}. The last reading, ${Math.round(clampPercent(win.used_percent))}% used, was taken before that.`
+    : win.resets_at ? `${Math.round(used)}% used · resets ${new Date(win.resets_at * 1000).toLocaleString()}` : `${Math.round(used)}% used`
   const label = windowLabel(win)
   return (
     <div title={resetTitle} style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -27,6 +29,7 @@ function ProviderRow({ quota, now }: { quota: ProviderQuota; now: number }) {
   const meta = providerMeta(quota)
   const unavailable = quota.status === 'unavailable'
   const primary = quota.windows?.[0]
+  const primaryLapsed = primary ? isResetLapsed(quota, primary, now) : false
   const extraBalance = quota.extra_usage
     ? formatQuotaCurrency(quota.extra_usage.balance_cents, quota.extra_usage.currency)
     : null
@@ -51,7 +54,7 @@ function ProviderRow({ quota, now }: { quota: ProviderQuota; now: number }) {
         ) : (
           primary ? (
             <span style={{ font: '600 11px/1 var(--font-mono)', color: 'var(--fg-primary)', fontVariantNumeric: 'tabular-nums' }}>
-              {Math.round(clampPercent(primary.used_percent))}%
+              {primaryLapsed ? '–' : `${Math.round(clampPercent(primary.used_percent))}%`}
             </span>
           ) : (
             extraBalance && (
@@ -62,7 +65,7 @@ function ProviderRow({ quota, now }: { quota: ProviderQuota; now: number }) {
           )
         )}
       </div>
-      {!unavailable && (quota.windows ?? []).map((win) => <QuotaBar key={win.id} window={win} now={now} />)}
+      {!unavailable && (quota.windows ?? []).map((win) => <QuotaBar key={win.id} window={win} now={now} lapsed={isResetLapsed(quota, win, now)} />)}
       {!unavailable && quota.extra_usage && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
           <span style={{ font: '500 10px/1 var(--font-mono)', color: 'var(--fg-muted)', width: 48, flexShrink: 0 }}>Extra</span>

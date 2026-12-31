@@ -86,6 +86,13 @@ When OpenCode 2 upgrades a 1.x database in place, it keeps the 1.x tables as a f
 
 The Overview deliberately does **not** present a single combined cost number. OpenCode reports real dollars, Codex, Kimi Code, Qwen Code, and Antigravity report estimated API-equivalent values, and Claude Code and Pi are mixed — summing them would be misleading. Costs are always shown per source with each source's own provenance, while additive metrics (sessions, requests, messages, tokens, days) are combined. A **request** is an outbound assistant/API attempt and excludes user prompts; **messages** remain the transcript/history count. Cross-source "top" signals (models, projects, tools) are ranked by a cost-neutral metric (tokens / invocations) so real and estimated dollars are never compared.
 
+Two markers qualify a cost, in both front ends:
+
+- **Estimate.** `≈` in the web dashboard and `~` in the terminal mean API-equivalent or approximate pricing, not billed spend. The column reads *Est. cost* in the web dashboard. A total keeps the marker when any of the money in it is an estimate.
+- **Coverage.** Requests for a model without a published price, or without recorded usage, are left out of the total. When they are at least 1% of the requests, the web dashboard shows the share that does have a price (*88% priced*) and the terminal adds a `+` after the amount. The web tooltip has the exact counts.
+
+In the API, `cost_provenance` carries the counts behind both: `computed_count`, `reported_count`, `missing_count`, and `estimated_count`, the part of `computed_count` that is an estimate. `estimated_count` is set on totals; a single request says the same through its `status`.
+
 ### Codex compressed rollouts
 
 Roughly a week after a session goes idle, Codex compresses its rollout in place to `rollout-*.jsonl.zst`. The dashboard reads both the plain and compressed forms. While both copies exist mid-compression, it reads the plain file. A compressed file that cannot be decoded is skipped and reported in the source diagnostics. Earlier releases read only `.jsonl`, so the first sync after upgrading rebuilds the Codex cache once to recover the older history.
@@ -413,7 +420,7 @@ If a different statusline is already configured, the command refuses; re-run wit
 
 ### Freshness
 
-Codex and Claude quota only refresh while their CLI is running; the dashboard marks snapshots older than 15 minutes with a *stale* badge instead of hiding them. Kimi Code and MiniMax are fetched live and cached for 60 seconds; after a transient API failure, the last successful value remains visible with a *stale* badge. The Claude snapshot lives at `~/.local/share/opencode-dashboard/claude-rate-limits.json` — dashboard-owned, removed by `opencode-dashboard uninstall`. `opencode-dashboard web` prints a one-line hint at startup if Claude quota tracking is not set up yet.
+Codex and Claude quota only refresh while their CLI is running; the dashboard marks snapshots older than 15 minutes with a *stale* badge instead of hiding them. Kimi Code and MiniMax are fetched live and cached for 60 seconds; after a transient API failure, the last successful value remains visible with a *stale* badge. When a window has reset since it was last read, its old percentage no longer applies: the dashboard says so and shows no figure until a new reading arrives. The Claude snapshot lives at `~/.local/share/opencode-dashboard/claude-rate-limits.json` — dashboard-owned, removed by `opencode-dashboard uninstall`. `opencode-dashboard web` prints a one-line hint at startup if Claude quota tracking is not set up yet.
 
 ## Analytics assistant (web only)
 
@@ -548,6 +555,15 @@ opencode-dashboard web --no-cache               # Start without dashboard cache
 opencode-dashboard web --no-open                # Don't auto-open the browser
 ```
 
+While the page is open and visible, usage and quotas refresh every 60 seconds.
+The switch at the bottom of the sidebar turns that off, and the choice is kept
+in the browser. The refresh also waits while a drawer or dialog is open, in a
+session's detail, in Config, and while a source is being indexed.
+
+Gaps in the usage records are summarized in one line above the figures, with the
+detail per source behind **Details**. The line turns amber when a source has no
+usage for 1% or more of its requests.
+
 To access the dashboard from another device on the same network, run
 `opencode-dashboard web --host 0.0.0.0 --no-open` and open one of the printed
 `network:` URLs, for example `http://192.168.1.20:7450`. Use the server's LAN
@@ -579,7 +595,7 @@ opencode-dashboard tui --rebuild-cache       # Remove dashboard cache before sta
 opencode-dashboard tui --no-cache            # Start without dashboard cache
 ```
 
-The TUI refreshes usage, trends and quotas every 60 seconds. It has no drill-downs, transcripts, or configuration previews — those live in the web dashboard, and `Enter` on a row says so. Both front ends are built on the same data layer (the source registry behind `/api/v1` and the quota service behind `/api/v1/quotas`), opened by the same startup code, so the same flags, sources, cache, and source switches apply to both.
+The TUI refreshes usage, trends and quotas every 60 seconds. It sets the terminal's default text and background colors while it runs, so it reads the same on light and dark themes, and restores yours on exit. It has no drill-downs, transcripts, or configuration previews — those live in the web dashboard, and `Enter` on a row says so. Both front ends are built on the same data layer (the source registry behind `/api/v1` and the quota service behind `/api/v1/quotas`), opened by the same startup code, so the same flags, sources, cache, and source switches apply to both.
 
 On first launch, the terminal displays indexing progress for pending sources. Overview labels totals as partial until all indexes are available. Each source appears automatically, even if you pause periodic refresh with `a`. With `--no-cache` the terminal reads directly from the sources. If you disable the selected source in the web dashboard, the next refresh selects an available source and resets the session list to page one.
 

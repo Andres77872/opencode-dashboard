@@ -75,6 +75,8 @@ export interface StatCardProps {
   title?: string
 }
 
+const FIGURE_SIZE = 'clamp(21px, 5.4vw, 29px)'
+
 /** KPI tile — uppercase label, big mono value, optional delta chip, hint, and sparkline; accent adds a glow. @category Cards */
 export function StatCard({ label, value, unit, delta, spark, sparkTone = 'var(--accent)', sparkLabels, sparkFmt, hint, accent = false, title }: StatCardProps) {
   return (
@@ -95,8 +97,9 @@ export function StatCard({ label, value, unit, delta, spark, sparkTone = 'var(--
         <div style={{ font: '600 11px/1 var(--font-ui)', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</div>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 5, marginTop: 11 }}>
           {/* Fluid size: two tiles share a phone-width row, so the figure
-              scales down there instead of clipping. */}
-          <span style={{ font: '700 29px/1.1 var(--font-mono)', fontSize: 'clamp(21px, 5.4vw, 29px)', letterSpacing: '-0.02em', color: 'var(--fg-primary)', fontVariantNumeric: 'tabular-nums', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</span>
+              scales down there instead of clipping. A long one, such as an
+              estimate in the tens of thousands, starts a step smaller. */}
+          <span style={{ font: '700 29px/1.1 var(--font-mono)', fontSize: typeof value === 'string' && value.length > 11 ? 'clamp(17px, 4.6vw, 24px)' : FIGURE_SIZE, lineHeight: `calc(${FIGURE_SIZE} * 1.1)`, letterSpacing: '-0.02em', color: 'var(--fg-primary)', fontVariantNumeric: 'tabular-nums', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{value}</span>
           {unit && <span style={{ font: '500 13px/1 var(--font-ui)', color: 'var(--fg-muted)', flexShrink: 0 }}>{unit}</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, minHeight: 14, overflow: 'hidden' }}>

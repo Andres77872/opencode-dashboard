@@ -1,4 +1,5 @@
 import type { CostProvenance, CostStatus } from '../types/api'
+import { costCoverage, isEstimatedCost, resolveCostStatus } from './cost-provenance.ts'
 
 const integerFormatter = new Intl.NumberFormat('en-US')
 const compactIntegerFormatter = new Intl.NumberFormat('en-US', {
@@ -134,7 +135,7 @@ export function formatAxisCurrency(value: number) {
 }
 
 export function getCostStatus(status?: CostStatus, provenance?: CostProvenance): CostStatus | undefined {
-  return status ?? provenance?.status
+  return resolveCostStatus(status, provenance)
 }
 
 export function isMissingCost(status?: CostStatus, provenance?: CostProvenance): boolean {
@@ -147,40 +148,33 @@ export function isMissingCost(status?: CostStatus, provenance?: CostProvenance):
  * every stat card, column header and metric toggle.
  */
 export function getCostLabel(status?: CostStatus, provenance?: CostProvenance) {
-  const effectiveStatus = getCostStatus(status, provenance)
-  return effectiveStatus === 'approximate' || effectiveStatus === 'estimated_api_equivalent' ? 'Est. cost' : 'Cost'
+  return isEstimatedCost(status, provenance) ? 'Est. cost' : 'Cost'
 }
 
 export function formatCurrencyWithProvenance(value: number, status?: CostStatus, provenance?: CostProvenance) {
-  const effectiveStatus = getCostStatus(status, provenance)
-
-  if (effectiveStatus === 'missing') {
-    return 'Unknown'
-  }
-
+  if (isMissingCost(status, provenance)) return 'Unknown'
   const formatted = formatCurrency(value)
-
-  if (effectiveStatus === 'approximate' || effectiveStatus === 'estimated_api_equivalent') {
-    return `≈ ${formatted}`
-  }
-
-  return formatted
+  return isEstimatedCost(status, provenance) ? `≈ ${formatted}` : formatted
 }
 
 export function formatCompactCurrencyWithProvenance(value: number, status?: CostStatus, provenance?: CostProvenance) {
-  const effectiveStatus = getCostStatus(status, provenance)
-
-  if (effectiveStatus === 'missing') {
-    return 'Unknown'
-  }
-
+  if (isMissingCost(status, provenance)) return 'Unknown'
   const formatted = formatCompactCurrency(value)
+  return isEstimatedCost(status, provenance) ? `≈ ${formatted}` : formatted
+}
 
-  if (effectiveStatus === 'approximate' || effectiveStatus === 'estimated_api_equivalent') {
-    return `≈ ${formatted}`
-  }
+/** "88% of requests priced" when a total leaves enough of them out; null otherwise. */
+export function formatCostCoverage(status?: CostStatus, provenance?: CostProvenance): string | null {
+  const coverage = costCoverage(status, provenance)
+  return coverage ? `${coverage.percent}% of requests priced` : null
+}
 
-  return formatted
+/** The same gap in full, for tooltips. */
+export function formatCostCoverageDetail(status?: CostStatus, provenance?: CostProvenance): string | null {
+  const coverage = costCoverage(status, provenance)
+  return coverage
+    ? `${formatInteger(coverage.unpriced)} of ${formatInteger(coverage.total)} requests have no price and are not included`
+    : null
 }
 
 export function formatCostProvenance(status?: CostStatus, provenance?: CostProvenance) {
@@ -233,12 +227,12 @@ export function formatPercentage(value: number) {
   return `${Math.round(value)}%`
 }
 
-export function formatRelativeTime(value: Date | null) {
+export function formatRelativeTime(value: Date | null, nowMs: number = Date.now()) {
   if (!value) {
     return 'never'
   }
 
-  const deltaMs = Date.now() - value.getTime()
+  const deltaMs = nowMs - value.getTime()
   const deltaSeconds = Math.max(0, Math.round(deltaMs / 1000))
 
   if (deltaSeconds < 10) {

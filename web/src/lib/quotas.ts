@@ -65,6 +65,17 @@ export function formatResetLabel(resetsAtSec: number, nowMs: number): string {
   return countdown === 'resets now' ? countdown : `resets in ${countdown}`
 }
 
+/**
+ * True when a window has reset since its percentage was read. That percentage
+ * describes the window that ended, not the current one, so it must not be shown
+ * as today's usage.
+ */
+export function isResetLapsed(quota: Pick<ProviderQuota, 'as_of_ms'>, window: QuotaWindow, nowMs: number): boolean {
+  if (!window.resets_at) return false
+  const resetMs = window.resets_at * 1000
+  return resetMs <= nowMs && (quota.as_of_ms ?? 0) < resetMs
+}
+
 /** Traffic-light tone for a used-percent value. */
 export function quotaTone(usedPercent: number): string {
   if (usedPercent >= 90) {

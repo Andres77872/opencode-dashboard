@@ -17,7 +17,7 @@ import { AssistantProviders } from '../components/config/assistant-providers'
 import { ConfigTreePane } from '../components/config/config-tree'
 import { SectionNav } from '../components/config/section-nav'
 import { SourcePane } from '../components/config/source-pane'
-import { useDashboardContext } from '../components/layout/dashboard-context'
+import { useDashboardContext, useHoldAutoRefresh } from '../components/layout/dashboard-context'
 import { usePeriodResource } from '../lib/use-period-resource'
 import { getConfig } from '../lib/api'
 import { useMediaQuery } from '../lib/use-media-query'
@@ -43,6 +43,8 @@ export function ConfigView() {
   const { hash, search } = useLocation()
   const navigate = useNavigate()
   const { sources, sourceAvailable, selectedSourceId, selectedSourceInfo, sourceStateError } = useDashboardContext()
+  // Forms live here and no usage does, so nothing gains from a periodic reload.
+  useHoldAutoRefresh()
   const active = configSectionFromHash(hash)
   const tabsRef = useRef<HTMLDivElement>(null)
 

@@ -3,7 +3,7 @@
    guidance when a provider has no data source configured yet. */
 import { Badge, BudgetRing, Card, ErrorState, Icon, SectionTitle, Skeleton } from '../vael'
 import { refreshQuotas, useQuotas } from '../../lib/use-quotas'
-import { clampPercent, formatQuotaCurrency, formatResetLabel, providerMeta, quotaTone, windowLabel } from '../../lib/quotas'
+import { clampPercent, formatQuotaCurrency, formatResetLabel, isResetLapsed, providerMeta, quotaTone, windowLabel } from '../../lib/quotas'
 import { formatRelativeTime } from '../../lib/format'
 import type { ProviderQuota, QuotaExtraUsage, QuotaWindow } from '../../types/api'
 
@@ -12,14 +12,22 @@ function sentenceCase(text: string) {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : text
 }
 
-const SECTION_SUB = 'Live subscription usage — not affected by the time range'
+const SECTION_SUB = 'Subscription usage — not affected by the time range'
 // As many cards as fit, each at least wide enough for two gauges, so a row of
 // three providers fills the width instead of leaving an empty fourth column.
 const GRID_STYLE = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 } as const
 
-function WindowRing({ window: win, now }: { window: QuotaWindow; now: number }) {
+function WindowRing({ quota, window: win, now }: { quota: ProviderQuota; window: QuotaWindow; now: number }) {
   const used = Math.round(clampPercent(win.used_percent))
   const resetAbsolute = win.resets_at ? new Date(win.resets_at * 1000).toLocaleString() : undefined
+  if (isResetLapsed(quota, win, now)) {
+    return (
+      <div title={`Reset ${resetAbsolute}. The last reading, ${used}% used, was taken before that.`} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+        <BudgetRing pct={null} size={96} thickness={10} label={windowLabel(win)} />
+        <span style={{ font: '400 12px/1 var(--font-ui)', color: 'var(--fg-muted)' }}>Reset, no new data yet</span>
+      </div>
+    )
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
       <BudgetRing pct={used} size={96} thickness={10} tone={quotaTone(used)} label={windowLabel(win)} />
@@ -111,7 +119,7 @@ function ProviderQuotaCard({ quota, now }: { quota: ProviderQuota; now: number }
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', justifyContent: 'space-evenly', gap: 12, flexWrap: 'wrap' }}>
           {(quota.windows ?? []).map((win) => (
-            <WindowRing key={win.id} window={win} now={now} />
+            <WindowRing key={win.id} quota={quota} window={win} now={now} />
           ))}
         </div>
         {quota.extra_usage && <ExtraUsagePanel extra={quota.extra_usage} />}

@@ -9,8 +9,12 @@ import { useEscapeKey, useFocusTrap } from '../vael/overlay'
 import { useDashboardContext } from './dashboard-context'
 import { NAV_DRAWER_ID, useSidebar } from './sidebar-context'
 import { QuotaSection } from './quota-section'
-import { formatRelativeTime } from '../../lib/format'
+import { UpdatedLabel } from './updated-label'
+import { Switch } from '../vael/forms'
+import { AUTO_REFRESH_INTERVAL_MS } from '../../lib/auto-refresh'
 import { globalSearch } from '../../lib/global-params'
+
+const REFRESH_SECONDS = AUTO_REFRESH_INTERVAL_MS / 1000
 
 const Logo = () => (
   <svg width="26" height="26" viewBox="0 0 40 40" fill="none">
@@ -66,15 +70,15 @@ function NavList({ search, onNavigate }: { search: string; onNavigate?: () => vo
 }
 
 function StatusFooter() {
-  const { lastUpdatedAt, isRefreshing, requestRefresh } = useDashboardContext()
-  const status = isRefreshing ? 'Refreshing…' : lastUpdatedAt ? `Updated ${formatRelativeTime(lastUpdatedAt)}` : 'No usage loaded yet'
+  const { autoRefresh, lastUpdatedAt, isRefreshing, requestRefresh } = useDashboardContext()
+  const status = isRefreshing ? 'Refreshing…' : lastUpdatedAt ? <>Updated <UpdatedLabel /></> : 'No usage loaded yet'
   return (
     <div style={{ padding: 10, borderTop: '1px solid var(--border-subtle)', flexShrink: 0 }}>
       <button
         type="button"
         className="vael-nav-status"
         onClick={requestRefresh}
-        aria-label={`Refresh data. ${status}`}
+        aria-label="Refresh data"
       >
         <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--success)', boxShadow: 'var(--glow-success)', flexShrink: 0 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -83,6 +87,12 @@ function StatusFooter() {
         </div>
         <Icon name="refresh" size={14} color="var(--fg-muted)" style={isRefreshing ? { animation: 'vael-spin 0.9s linear infinite' } : undefined} />
       </button>
+      {autoRefresh && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '9px 3px 0 11px' }}>
+          <span aria-hidden="true" style={{ font: '400 12px/1.2 var(--font-ui)', color: 'var(--fg-secondary)' }}>Refresh every {REFRESH_SECONDS}s</span>
+          <Switch checked={autoRefresh.enabled} onChange={autoRefresh.setEnabled} label={`Refresh every ${REFRESH_SECONDS} seconds while the page is open`} />
+        </div>
+      )}
     </div>
   )
 }

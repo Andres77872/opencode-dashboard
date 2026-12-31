@@ -10,7 +10,7 @@ import { Badge, type BadgeTone } from '../vael/atoms'
 import { Button, IconButton, Popover } from '../vael/controls'
 import { ConfirmDialog } from '../vael/dialog'
 import { Notice } from '../vael/feedback'
-import { useDashboardContext } from './dashboard-context'
+import { useDashboardContext, useHoldAutoRefresh } from './dashboard-context'
 import { formatInteger, formatRelativeTime } from '../../lib/format'
 import { getCacheStatus, syncCache } from '../../lib/api'
 import type { CacheLogEntry, CacheSourceStatus, CacheStatusResponse, CacheSyncMode, SourceID } from '../../types/api'
@@ -38,6 +38,10 @@ export function CacheSyncControl() {
   const [confirmRebuild, setConfirmRebuild] = useState(false)
 
   const running = Boolean(status?.sync?.running)
+  // While a source is being indexed its views read the raw logs in full, which
+  // is slow and heavy. Repeating that every minute would only delay the sync;
+  // the views refresh once it finishes.
+  useHoldAutoRefresh(running)
 
   // One poller, three speeds. The initial read happens right away.
   useEffect(() => {

@@ -21,10 +21,10 @@ import (
 func renderOverview(s styles, width, height int, data dashboardData, quotas quotaState, hasQuotas bool) []string {
 	ao := data.AllOverview
 
-	var statuses []stats.CostStatus
+	var costSeen costMark
 	activeSources := 0
 	for _, src := range ao.Sources {
-		statuses = append(statuses, resolveCostStatus(src.Overview.CostStatus, src.Overview.CostProvenance))
+		costSeen = costSeen.or(costMarkOf(src.Overview.CostStatus, src.Overview.CostProvenance))
 		if src.Overview.Sessions > 0 || src.Overview.Messages > 0 || src.Overview.Requests > 0 {
 			activeSources++
 		}
@@ -57,13 +57,13 @@ func renderOverview(s styles, width, height int, data dashboardData, quotas quot
 	// leaders' costs where the panel is wide enough to list them.
 	if overviewSignalsWidth(width) >= topSignalsCostFrom {
 		for _, m := range ao.TopModels[:min(topSignalsPerGroup, len(ao.TopModels))] {
-			statuses = append(statuses, resolveCostStatus(m.CostStatus, m.CostProvenance))
+			costSeen = costSeen.or(costMarkOf(m.CostStatus, m.CostProvenance))
 		}
 		for _, p := range ao.TopProjects[:min(topSignalsPerGroup, len(ao.TopProjects))] {
-			statuses = append(statuses, resolveCostStatus(p.CostStatus, p.CostProvenance))
+			costSeen = costSeen.or(costMarkOf(p.CostStatus, p.CostProvenance))
 		}
 	}
-	if legend := renderProvenanceLegend(s, width, statuses...); legend != "" {
+	if legend := renderProvenanceLegend(s, width, costSeen); legend != "" {
 		blocks = append(blocks, block{lines: []string{legend}, drop: 2})
 	}
 	return stackBlocks(height, blocks...)
@@ -277,17 +277,17 @@ func overviewSignalsWidth(width int) int {
 // heading with nothing under it.
 func renderTopSignals(s styles, width, rows int, ao source.AllSourcesOverview) []string {
 	lines := []string{s.PanelTitle.Render("Top signals across sources")}
-	const sourceW, valueW = 11, 10
+	const sourceW, valueW, costW = 11, 10, 11
 	showCost := width >= topSignalsCostFrom
 	nameW := width - sourceW - valueW - 2
 	if showCost {
-		nameW -= valueW + 1
+		nameW -= costW + 1
 	}
 	nameW = max(nameW, 8)
 	row := func(sourceID, name, value, cost string) string {
 		text := fmt.Sprintf("%s %s %s", s.Muted.Render(padRight(sourceID, sourceW)), padRight(oneLine(name), nameW), padLeft(value, valueW))
 		if showCost && cost != "" {
-			text += " " + padLeft(cost, valueW)
+			text += " " + padLeft(cost, costW)
 		}
 		return text
 	}

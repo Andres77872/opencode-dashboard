@@ -237,6 +237,7 @@ type costAgg struct {
 	reported int64
 	computed int64
 	missing  int64
+	estimate int64 // part of computed
 	statuses map[stats.CostStatus]int64
 	metadata stats.CostProvenance
 	// noteConflict drops the aggregate note once requests disagree: a
@@ -252,6 +253,9 @@ func (c *costAgg) add(entry stats.MessageEntry) {
 		c.statuses = make(map[stats.CostStatus]int64)
 	}
 	c.statuses[entry.CostStatus]++
+	if entry.CostStatus.IsEstimate() {
+		c.estimate++
+	}
 	switch entry.CostStatus {
 	case stats.CostReported:
 		c.reported++
@@ -286,6 +290,7 @@ func (c *costAgg) result() (stats.CostStatus, *stats.CostProvenance) {
 	result.MissingCount = c.missing
 	result.ComputedCount = c.computed
 	result.ReportedCount = c.reported
+	result.EstimatedCount = c.estimate
 	if c.noteConflict {
 		result.Note = ""
 	}
@@ -331,6 +336,7 @@ func mergeCost(aStatus stats.CostStatus, aProv *stats.CostProvenance, bStatus st
 		prov.MissingCount += p.MissingCount
 		prov.ComputedCount += p.ComputedCount
 		prov.ReportedCount += p.ReportedCount
+		prov.EstimatedCount += p.EstimatedCount
 		mergeCostMetadata(prov, p)
 	}
 	if prov.Currency == "" {

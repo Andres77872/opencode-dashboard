@@ -17,13 +17,14 @@ import {
   type Column,
 } from '../vael'
 import { useDashboardContext } from '../layout/dashboard-context'
+import { CostValue } from '../source/cost-value'
 import { getSessionLabel } from '../sessions/session-labels'
 import { useHeldValue } from '../../lib/use-held-value'
 import { getProjectDetail } from '../../lib/api'
 import { useCachedResource } from '../../lib/use-cached-resource'
 import { getTokenTotal } from '../../lib/token-breakdown'
 import {
-  formatCompactCurrencyWithProvenance,
+  formatCostCoverageDetail,
   formatCompactInteger,
   formatCurrencyExact,
   formatCurrencyWithProvenance,
@@ -146,7 +147,7 @@ function ProjectDrawerBody({ project, period }: { project: ProjectEntry; period:
       key: 'cost',
       header: getCostLabel(costStatus, costProvenance),
       numeric: true,
-      render: (s) => formatCompactCurrencyWithProvenance(s.cost, s.cost_status ?? costStatus, s.cost_provenance ?? costProvenance),
+      render: (s) => <CostValue value={s.cost} status={s.cost_status ?? costStatus} provenance={s.cost_provenance ?? costProvenance} />,
     },
   ]
 
@@ -158,7 +159,7 @@ function ProjectDrawerBody({ project, period }: { project: ProjectEntry; period:
         <StatCard
           label={getCostLabel(costStatus, costProvenance)}
           value={formatCurrencyWithProvenance(totals.cost, costStatus, costProvenance)}
-          title={costMissing ? undefined : formatCurrencyExact(totals.cost)}
+          title={costMissing ? undefined : [formatCurrencyExact(totals.cost), formatCostCoverageDetail(costStatus, costProvenance)].filter(Boolean).join(' · ')}
           hint={costMissing || totals.sessions === 0 ? 'this project' : `${formatCurrencyWithProvenance(safeDivide(totals.cost, totals.sessions), costStatus, costProvenance)} / session`}
         />
         <StatCard

@@ -23,6 +23,7 @@ import {
   type SortSpec,
 } from '../components/vael'
 import { useDashboardContext } from '../components/layout/dashboard-context'
+import { CostValue } from '../components/source/cost-value'
 import { SessionDetailScreen } from '../components/sessions/session-detail'
 import { getSessionLabel, getSessionProjectLabel } from '../components/sessions/session-labels'
 import { useHeldValue } from '../lib/use-held-value'
@@ -33,7 +34,6 @@ import { usePeriodControls } from '../lib/use-period-controls'
 import { periodTriggerLabel } from '../lib/period-label'
 import { isTranscriptSource } from '../lib/message-display'
 import {
-  formatCompactCurrencyWithProvenance,
   formatCompactInteger,
   formatCount,
   formatCurrencyExact,
@@ -433,9 +433,7 @@ export function SessionsView() {
         const status = s.cost_status ?? costStatus
         const provenance = s.cost_provenance ?? costProvenance
         return (
-          <span title={isMissingCost(status, provenance) ? undefined : formatCurrencyExact(s.cost)}>
-            {formatCompactCurrencyWithProvenance(s.cost, status, provenance)}
-          </span>
+          <CostValue value={s.cost} status={status} provenance={provenance} />
         )
       },
     },

@@ -25,11 +25,13 @@ import {
   type SortSpec,
 } from '../components/vael'
 import { useDashboardContext } from '../components/layout/dashboard-context'
+import { CostValue } from '../components/source/cost-value'
 import { usePeriodControls, useResetOnChange } from '../lib/use-period-controls'
 import { usePeriodResource } from '../lib/use-period-resource'
 import { getModels } from '../lib/api'
 import {
-  formatCompactCurrencyWithProvenance,
+  formatCostCoverage,
+  formatCostCoverageDetail,
   formatCompactInteger,
   formatCostProvenance,
   formatCount,
@@ -264,9 +266,7 @@ export function ModelsView() {
       numeric: true,
       sortable: true,
       render: (m) => (
-        <span title={isMissingCost(m.cost_status, m.cost_provenance) ? undefined : formatCurrencyExact(m.cost)}>
-          {formatCompactCurrencyWithProvenance(m.cost, m.cost_status, m.cost_provenance)}
-        </span>
+        <CostValue value={m.cost} status={m.cost_status} provenance={m.cost_provenance} />
       ),
     },
     {
@@ -299,8 +299,8 @@ export function ModelsView() {
           accent
           label={costLabel}
           value={formatCurrencyWithProvenance(summary.totalCost, data.cost_status, data.cost_provenance)}
-          title={isMissingCost(data.cost_status, data.cost_provenance) ? undefined : [formatCurrencyExact(summary.totalCost), formatCostProvenance(data.cost_status, data.cost_provenance)].filter(Boolean).join(' · ')}
-          hint={(isMissingCost(data.cost_status, data.cost_provenance) ? formatCostProvenance(data.cost_status, data.cost_provenance) : null) ?? 'All models in range'}
+          title={isMissingCost(data.cost_status, data.cost_provenance) ? undefined : [formatCurrencyExact(summary.totalCost), formatCostCoverageDetail(data.cost_status, data.cost_provenance), formatCostProvenance(data.cost_status, data.cost_provenance)].filter(Boolean).join(' · ')}
+          hint={(isMissingCost(data.cost_status, data.cost_provenance) ? formatCostProvenance(data.cost_status, data.cost_provenance) : formatCostCoverage(data.cost_status, data.cost_provenance)) ?? 'All models in range'}
         />
         <StatCard
           label="Models"
