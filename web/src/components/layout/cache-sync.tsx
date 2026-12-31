@@ -4,16 +4,17 @@
    It also keeps the page honest about background work: whenever a sync
    finishes or the cache's last-updated time advances — whichever poll notices
    first — the views are refreshed. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Badge, type BadgeTone } from '../vael/atoms'
 import { Button, IconButton, Popover } from '../vael/controls'
 import { ConfirmDialog } from '../vael/dialog'
 import { Notice } from '../vael/feedback'
 import { useDashboardContext, useHoldAutoRefresh } from './dashboard-context'
-import { formatInteger, formatRelativeTime } from '../../lib/format'
+import { formatDuration, formatInteger, formatRelativeTime } from '../../lib/format'
+import { useNow } from '../../lib/use-now'
 import { getCacheStatus, syncCache } from '../../lib/api'
-import type { CacheLogEntry, CacheSourceStatus, CacheStatusResponse, CacheSyncMode, SourceID } from '../../types/api'
+import type { CacheSourceStatus, CacheStatusResponse, CacheSyncMode, CacheSyncStatus, SourceID } from '../../types/api'
 
 // How often the cache status is re-read: fast while a job runs, moderate while
 // the panel is open (freshness and progress are on screen), slow otherwise.
@@ -22,9 +23,14 @@ const POLL_PANEL_MS = 2500
 const POLL_IDLE_MS = 60_000
 
 const PHASE_LABELS: Record<string, string> = {
+  plan: 'preparing history',
+  batches: 'reading history',
+  merge: 'merging overlapping sessions',
+  read: 'reading new activity',
   sessions: 'scanning sessions',
-  messages: 'consolidating messages',
-  write: 'writing aggregates',
+  messages: 'processing messages',
+  write: 'indexing messages',
+  summaries: 'updating summaries',
 }
 
 export function CacheSyncControl() {
@@ -108,12 +114,6 @@ export function CacheSyncControl() {
       : needsSync
         ? `Database needs a sync for ${targetLabel}`
         : `Database cache for ${targetLabel}`
-  const progress = (() => {
-    if (!sync?.total) return 0
-    const itemsTotal = sync.items_total ?? 0
-    const itemsFraction = itemsTotal > 0 ? Math.min(sync.items_done ?? 0, itemsTotal) / itemsTotal : 0
-    return Math.min(100, Math.round(((sync.completed + itemsFraction) / sync.total) * 100))
-  })()
 
   // Header actions are global: Resync covers every source, Rebuild clears and
   // rebuilds the whole database (the server enforces this too). A single
@@ -175,7 +175,6 @@ export function CacheSyncControl() {
           needsSync={needsSync}
           syncing={syncing}
           pendingSourceId={pendingSourceId}
-          progress={progress}
           onSync={requestSync}
         />
       </Popover>
@@ -203,7 +202,6 @@ function CacheSyncPanel({
   needsSync,
   syncing,
   pendingSourceId,
-  progress,
   onSync,
 }: {
   status: CacheStatusResponse | null
@@ -211,7 +209,6 @@ function CacheSyncPanel({
   needsSync: boolean
   syncing: boolean
   pendingSourceId: SourceID | null
-  progress: number
   onSync: (mode: CacheSyncMode, sourceId?: SourceID) => void
 }) {
   const sync = status?.sync
@@ -219,18 +216,27 @@ function CacheSyncPanel({
   const lastUpdated = status?.last_updated_ms ? new Date(status.last_updated_ms) : null
   const safeCutoff = sync?.safe_cutoff_ms ? new Date(sync.safe_cutoff_ms) : latestOf(sources, (source) => source.safe_cutoff_ms)
   const freshThrough = latestOf(sources, (source) => source.fresh_through_ms)
+  // The source number and the current phase use different units. Finishing
+  // the read does not mean the index has been written or committed.
+  const sourceStep = sync?.running && sync.current_source_id && sync.total
+    ? ` ${Math.min(sync.completed + 1, sync.total)} of ${sync.total}`
+    : ''
   const state: { label: string; tone: BadgeTone } = error
     ? { label: 'Failed', tone: 'danger' }
     : syncing
-      ? { label: `Syncing ${progress}%`, tone: 'accent' }
+      ? { label: `Syncing${sourceStep}`, tone: 'accent' }
       : needsSync
         ? { label: 'Needs sync', tone: 'warning' }
         : { label: 'Up to date', tone: 'success' }
   const runningSourceLabel = sync?.current_source_id
     ? sources.find((source) => source.source_id === sync.current_source_id)?.label ?? sync.current_source_id
     : null
+  const phase = PHASE_LABELS[sync?.current_phase ?? ''] ?? 'checking cache'
+  const total = sync?.items_total ?? 0
+  const done = Math.min(sync?.items_done ?? 0, total)
+  const unit = sync?.current_phase === 'batches' ? (total === 1 ? ' batch' : ' batches') : ''
   const runningDetail = sync?.running && runningSourceLabel
-    ? `${runningSourceLabel} — ${PHASE_LABELS[sync.current_phase ?? ''] ?? 'starting'}${sync.items_total ? ` ${formatInteger(sync.items_done ?? 0)} / ${formatInteger(sync.items_total)}` : ''}`
+    ? `${runningSourceLabel} — ${phase}${total ? ` · ${formatInteger(done)} / ${formatInteger(total)}${unit}` : ''}`
     : null
 
   return (
@@ -257,24 +263,29 @@ function CacheSyncPanel({
         </div>
       </div>
 
-      {syncing && (
+      {runningDetail && (
         <div style={{ display: 'grid', gap: 6 }}>
-          <div
-            role="progressbar"
-            aria-label="Sync progress"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progress}
-            style={{ height: 6, borderRadius: 'var(--radius-pill)', background: 'var(--ink-850)', overflow: 'hidden' }}
-          >
-            <div style={{ height: '100%', width: `${Math.max(progress, 4)}%`, borderRadius: 'var(--radius-pill)', background: 'var(--accent)', transition: 'width var(--dur-slow) var(--ease-out)' }} />
-          </div>
-          {runningDetail && <div style={{ font: '400 12px/1.35 var(--font-ui)', color: 'var(--fg-secondary)' }}>{runningDetail}</div>}
+          <div style={{ font: '400 12px/1.35 var(--font-ui)', color: 'var(--fg-secondary)' }}>{runningDetail}</div>
+          {total > 0 && (
+            <div
+              key={`${sync?.current_source_id}-${sync?.current_phase}`}
+              role="progressbar"
+              aria-label={`${runningSourceLabel} — ${phase}`}
+              aria-valuemin={0}
+              aria-valuemax={total}
+              aria-valuenow={done}
+              aria-valuetext={runningDetail}
+              style={{ height: 6, borderRadius: 'var(--radius-pill)', background: 'var(--ink-850)', overflow: 'hidden' }}
+            >
+              <div style={{ height: '100%', width: `${(done / total) * 100}%`, borderRadius: 'var(--radius-pill)', background: 'var(--accent)', transition: 'width var(--dur-slow) var(--ease-out)' }} />
+            </div>
+          )}
         </div>
       )}
 
       {error && <Notice tone="danger">{error}</Notice>}
 
+      <SyncLogList key={sync?.started_at_ms} sync={sync} />
       <SourceStatusList
         sources={sources}
         syncing={syncing}
@@ -282,7 +293,6 @@ function CacheSyncPanel({
         pendingSourceId={pendingSourceId}
         onResync={(sourceId) => onSync('incremental', sourceId)}
       />
-      <SyncLogList logs={sync?.logs ?? []} mode={sync?.mode} />
     </div>
   )
 }
@@ -376,33 +386,78 @@ function SourceStatusList({
   )
 }
 
-function SyncLogList({ logs, mode }: { logs: CacheLogEntry[]; mode?: CacheSyncMode }) {
+function LiveDuration({ start }: { start: number }) {
+  return <>{formatDuration(start, useNow(1000))}</>
+}
+
+export function SyncLogList({ sync }: { sync?: CacheSyncStatus }) {
+  const list = useRef<HTMLDivElement>(null)
+  const [following, setFollowing] = useState(true)
+  const logs = sync?.logs ?? []
+  const run = sync?.mode === 'rebuild' ? 'Rebuild'
+    : sync?.target === 'startup' ? 'Startup'
+      : sync?.target === 'auto' ? 'Scheduled sync' : 'Resync'
+
+  // Follow only within the log. Scrolling back to read history pauses this
+  // until the reader returns to the bottom or a new job starts.
+  const showLatest = useCallback(() => {
+    const el = list.current
+    if (el && following) el.scrollTop = el.scrollHeight
+  }, [following])
+  useLayoutEffect(showLatest, [showLatest, sync?.logs])
+  useEffect(() => {
+    window.addEventListener('resize', showLatest)
+    return () => window.removeEventListener('resize', showLatest)
+  }, [showLatest])
+
   return (
     <div style={{ display: 'grid', gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div style={groupLabelStyle}>Activity</div>
-        {mode && logs.length > 0 && <div style={{ font: '400 11px/1 var(--font-ui)', color: 'var(--fg-faint)' }}>{mode === 'rebuild' ? 'Last run: rebuild' : 'Last run: resync'}</div>}
+        {!following && (
+          <button type="button" onClick={() => setFollowing(true)} style={{ ...groupLabelStyle, color: 'var(--blue-300)', cursor: 'pointer' }}>
+            Latest ↓
+          </button>
+        )}
+        {sync && logs.length > 0 && (
+          <div style={{ font: '500 11px/1 var(--font-ui)', color: sync.running ? 'var(--blue-300)' : 'var(--fg-muted)' }}>
+            {sync.running ? 'Live' : 'Last run'} · {run}
+            {sync.started_at_ms && sync.running && <> · <LiveDuration start={sync.started_at_ms} /></>}
+            {sync.started_at_ms && sync.finished_at_ms && (
+              <> · {sync.finished_at_ms - sync.started_at_ms < 1000 ? '<1s' : formatDuration(sync.started_at_ms, sync.finished_at_ms)}</>
+            )}
+          </div>
+        )}
       </div>
-      <div style={{ maxHeight: 150, overflowY: 'auto', display: 'grid', gap: 5, padding: 8, borderRadius: 'var(--radius-md)', background: 'var(--ink-850)', border: '1px solid var(--border-subtle)' }}>
+      <div
+        ref={list}
+        role="log"
+        aria-label="Sync activity"
+        aria-relevant="additions"
+        tabIndex={0}
+        onScroll={({ currentTarget: el }) => setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 4)}
+        style={{ maxHeight: 150, overflowY: 'auto', overflowAnchor: 'none', display: 'grid', gap: 5, padding: 8, borderRadius: 'var(--radius-md)', background: 'var(--ink-850)', border: '1px solid var(--border-subtle)' }}
+      >
         {logs.length === 0 ? (
           <div style={{ font: '400 12px/1.35 var(--font-ui)', color: 'var(--fg-muted)' }}>No sync has run since the dashboard started.</div>
-        ) : logs.map((entry, index) => (
-          <div key={`${entry.time_ms}-${index}`} style={{ display: 'grid', gridTemplateColumns: '44px minmax(0, 1fr)', gap: 8, alignItems: 'baseline' }}>
-            <span style={{ font: '400 11px/1.35 var(--font-mono)', color: entry.level === 'error' ? 'var(--danger)' : 'var(--fg-faint)' }}>{formatLogTime(entry.time_ms)}</span>
-            <span style={{ font: '400 12px/1.35 var(--font-ui)', color: entry.level === 'error' ? 'var(--danger)' : 'var(--fg-secondary)', overflowWrap: 'anywhere' }}>{entry.message}</span>
-          </div>
-        ))}
+        ) : logs.map((entry, index) => {
+          const tone = entry.level === 'error' ? 'var(--danger)' : entry.level === 'warn' ? 'var(--warning)'
+            : sync?.running && index === logs.length - 1 ? 'var(--blue-300)' : undefined
+          return (
+            <div key={index} style={{ display: 'grid', gridTemplateColumns: '58px minmax(0, 1fr)', gap: 8, alignItems: 'baseline' }}>
+              <span style={{ font: '400 11px/1.35 var(--font-mono)', color: tone ?? 'var(--fg-muted)' }}>{logTime.format(entry.time_ms)}</span>
+              <span style={{ font: '400 12px/1.35 var(--font-ui)', color: tone ?? 'var(--fg-secondary)', overflowWrap: 'anywhere' }}>{entry.message}</span>
+            </div>
+          )
+        })}
       </div>
     </div>
   )
 }
 
+const logTime = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+
 function latestOf(sources: CacheSourceStatus[], pick: (source: CacheSourceStatus) => number | undefined) {
   const latest = sources.reduce((max, source) => Math.max(max, pick(source) ?? 0), 0)
   return latest ? new Date(latest) : null
-}
-
-function formatLogTime(ms: number) {
-  if (!ms) return '--:--'
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -36,11 +37,12 @@ type batch struct {
 }
 
 type preparedBatches struct {
-	published       func(source.SourceDiagnostics)
-	diag            source.SourceDiagnostics
-	run             string
-	parts           []*batch
-	messages, tools int
+	published                 func(source.SourceDiagnostics)
+	progress                  func(SyncProgress)
+	diag                      source.SourceDiagnostics
+	run                       string
+	parts                     []*batch
+	messages, requests, tools int
 }
 
 func makeBatch(plan source.BatchPlan, units []int) *batch {
@@ -139,6 +141,8 @@ func (s *Store) prepareBatches(ctx context.Context, src source.BatchSource, info
 		return nil, err
 	}
 	defer s.batchLoad.Release()
+	sourceID := string(info.ID)
+	progress(SyncProgress{SourceID: sourceID, Phase: "plan"})
 	plan, err := src.ConsolidationPlan(ctx, periodForWindow(window))
 	if err != nil {
 		return nil, err
@@ -146,7 +150,6 @@ func (s *Store) prepareBatches(ctx context.Context, src source.BatchSource, info
 	if plan.Close != nil {
 		defer plan.Close()
 	}
-	sourceID := string(info.ID)
 	run := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%q/%q/%d", schemaVersion, dataVersion, info.Path, rebuildIdentity(info), window.Cutoff.UnixMilli()))))
 	if err := s.beginWrite(ctx); err != nil {
 		return nil, err
@@ -162,12 +165,30 @@ func (s *Store) prepareBatches(ctx context.Context, src source.BatchSource, info
 	}
 	defer encoder.Close()
 	jobs := planBatches(plan)
-	result := &preparedBatches{run: run, published: plan.Published, diag: info.Diagnostics}
+	result := &preparedBatches{run: run, published: plan.Published, progress: progress, diag: info.Diagnostics}
 	result.diag.MalformedLines = 0
 	result.diag.UnsupportedEvents = 0
 	result.diag.Status = "ok"
 	result.diag.Reason = ""
 	done, reused := 0, 0
+	// A plan can group related transcripts or split a database by time.
+	// Its units are not sessions. Report the actual batches we read.
+	reading := SyncProgress{SourceID: sourceID, Phase: "batches", Total: int64(len(jobs))}
+	progress(reading)
+	// A single group of related transcripts can take tens of seconds.
+	// Serialize reports from parallel readers and limit intermediate updates
+	// to once a second. Only completed batches contribute message/tool counts.
+	var readMu sync.Mutex
+	lastReport := time.Now()
+	readCtx := source.WithBatchReadProgress(ctx, func(n int) {
+		readMu.Lock()
+		defer readMu.Unlock()
+		reading.BytesRead += uint64(n)
+		if time.Since(lastReport) >= time.Second {
+			progress(reading)
+			lastReport = time.Now()
+		}
+	})
 	for len(jobs) > 0 {
 		end := 1
 		size := jobs[0].size
@@ -176,7 +197,7 @@ func (s *Store) prepareBatches(ctx context.Context, src source.BatchSource, info
 			end++
 		}
 		wave := jobs[:end]
-		waveCtx, cancel := context.WithCancel(ctx)
+		waveCtx, cancel := context.WithCancel(readCtx)
 		var wg sync.WaitGroup
 		var once sync.Once
 		for _, b := range wave {
@@ -193,17 +214,24 @@ func (s *Store) prepareBatches(ctx context.Context, src source.BatchSource, info
 		}
 		for _, b := range wave {
 			done += len(b.units)
+			reading.Done++
+			reading.Messages += b.messages
+			reading.Tools += b.tools
 			if b.reused {
 				reused += len(b.units)
 			}
 		}
-		progress(SyncProgress{SourceID: sourceID, Phase: "sessions", Done: int64(done), Total: int64(len(plan.Units))})
+		progress(reading)
+		lastReport = time.Now()
 		jobs = jobs[end:]
 		result.parts = append(result.parts, wave...)
 	}
 	// A copied transcript can have a different file name. Merge all such
 	// overlaps before writing so neither deduplication nor tool joins are split.
 	groups := source.Connected(result.parts, func(b *batch) []string { return b.identities })
+	if len(groups) < len(result.parts) {
+		progress(SyncProgress{SourceID: sourceID, Phase: "merge"})
+	}
 	result.parts = nil
 	for _, group := range groups {
 		b := group[0]
@@ -247,6 +275,7 @@ func (p *preparedBatches) publish(ctx context.Context, tx *sql.Tx, sourceID stri
 			}
 		}
 	}
+	writing := SyncProgress{SourceID: sourceID, Phase: "write", Total: int64(p.messages)}
 	for _, b := range p.parts {
 		var compressed []byte
 		err := tx.QueryRowContext(ctx, `SELECT payload FROM source_units WHERE source_id=? AND run_key=? AND unit_key=? AND signature=?`,
@@ -278,6 +307,12 @@ func (p *preparedBatches) publish(ctx context.Context, tx *sql.Tx, sourceID stri
 		if _, err := tx.ExecContext(ctx, `UPDATE source_units SET payload=NULL WHERE source_id=? AND unit_key=?`, sourceID, b.key); err != nil {
 			return err
 		}
+		// These are processed inputs, including resumed batches. The final
+		// report uses the resulting index after SQLite resolves repeated IDs.
+		writing.Done += int64(len(payload.Messages))
+		writing.Requests += payload.requestCount()
+		writing.Tools += len(payload.Tools)
+		p.progress(writing)
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM source_units WHERE source_id=? AND run_key<>? AND payload IS NOT NULL`, sourceID, journalRun)
 	return err

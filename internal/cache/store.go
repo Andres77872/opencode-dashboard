@@ -92,17 +92,23 @@ type SyncOptions struct {
 	// must never block behind another sync, wipe cached rows on transient
 	// unavailability, or record a failed state.
 	ReadTriggered bool
-	// Progress, when set, is invoked at page granularity while collecting and
-	// once before writing, so long consolidations can report live progress.
+	// Progress reports phase changes and completed batches or pages. Counts
+	// are provisional until the source transaction commits.
 	Progress func(SyncProgress)
 }
 
 // SyncProgress describes how far a sync has advanced through one phase.
 type SyncProgress struct {
 	SourceID string
-	Phase    string // "sessions" | "messages" | "write"
+	Phase    string
 	Done     int64
 	Total    int64
+	// Reading counts the staged rows before overlapping groups are joined.
+	// Writing counts model requests from the joined messages.
+	BytesRead uint64
+	Messages  int
+	Requests  int
+	Tools     int
 }
 
 // FillState is the in-memory outcome of the latest read-triggered fill attempt
@@ -120,6 +126,7 @@ type SyncReport struct {
 	Cutoff        time.Time
 	FreshThrough  time.Time
 	Messages      int
+	Requests      int
 	Tools         int
 	SkippedRecent int
 	SkippedOld    int
@@ -563,6 +570,7 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 	}
 	payload.Fingerprint = fp
 	report.Messages = len(payload.Messages)
+	report.Requests = payload.requestCount()
 	report.Tools = len(payload.Tools)
 	if batches != nil {
 		report.Messages = batches.messages
@@ -573,9 +581,10 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 	report.SkippedOld = summary.SkippedOld
 	report.Changed = report.Messages > 0 || report.Tools > 0 || !ok || current.Fingerprint != fp || current.Status != "ready"
 
-	prog(SyncProgress{SourceID: string(info.ID), Phase: "write", Done: int64(report.Messages), Total: int64(report.Messages)})
+	prog(SyncProgress{SourceID: report.SourceID, Phase: "write", Total: int64(report.Messages)})
 	if batches != nil {
 		retErr = s.publishSource(ctx, payload, cutoff, batches)
+		report.Messages, report.Requests = batches.messages, batches.requests
 	} else if opts.Mode == SyncModeRebuild {
 		retErr = s.replaceSource(ctx, payload, cutoff)
 	} else {
@@ -690,6 +699,17 @@ type sourcePayload struct {
 	Sessions    []sessionRow
 	Messages    []messageRow
 	Tools       []toolRow
+}
+
+// Use the same definition as Overview, including requests without token usage.
+func (p sourcePayload) requestCount() int {
+	n := 0
+	for i := range p.Messages {
+		if p.Messages[i].Entry.Role == "assistant" {
+			n++
+		}
+	}
+	return n
 }
 
 type projectRow struct {
@@ -884,6 +904,7 @@ func (s *Store) publishSource(ctx context.Context, payload sourcePayload, cutoff
 		if err := batches.publish(ctx, tx, sourceID); err != nil {
 			return err
 		}
+		batches.progress(SyncProgress{SourceID: sourceID, Phase: "summaries"})
 	} else {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM source_units WHERE source_id=?", sourceID); err != nil {
 			return err
@@ -900,6 +921,15 @@ func (s *Store) publishSource(ctx context.Context, payload sourcePayload, cutoff
 	}
 	if err := rebuildOverviewHourly(ctx, tx, sourceID); err != nil {
 		return err
+	}
+	if batches != nil {
+		// An upsert can replace an earlier message. Use the same compact
+		// totals as Overview, in this transaction, for the completed import.
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(messages), 0), COALESCE(SUM(requests), 0)
+			FROM overview_hourly WHERE source_id = ?`, sourceID).Scan(&batches.messages, &batches.requests); err != nil {
+			return fmt.Errorf("read indexed message totals: %w", err)
+		}
 	}
 	if err := pruneProvenance(ctx, tx); err != nil {
 		return err
@@ -1696,6 +1726,9 @@ func periodForWindow(window syncWindow) stats.PeriodQuery {
 // per row, which would otherwise rediscover and reparse transcript files tens
 // of thousands of times during an initial sync.
 func collectConsolidationSource(ctx context.Context, bulk source.ConsolidationSource, payload sourcePayload, sourceID string, window syncWindow, progress func(SyncProgress)) (sourcePayload, collectSummary, error) {
+	if progress != nil {
+		progress(SyncProgress{SourceID: sourceID, Phase: "read"})
+	}
 	callCtx, cancel := context.WithTimeout(ctx, collectCallTimeout)
 	data, err := bulk.ConsolidationData(callCtx, periodForWindow(window))
 	cancel()

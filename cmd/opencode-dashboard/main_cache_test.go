@@ -39,6 +39,34 @@ func newTestCacheRuntime(t *testing.T) *cacheRuntime {
 	}
 }
 
+// The first two OpenCode batches observed in the web startup flow on
+// 2026-12-31. A poll must see progress before the source is committed,
+// without every batch pushing earlier phases out of Activity.
+func TestCacheActivityShowsLiveProgressByPhase(t *testing.T) {
+	c := &cacheRuntime{}
+	c.job = cacheJobState{Running: true, Status: "running", CurrentSourceID: source.SourceOpenCode}
+	c.updateJobProgress("OpenCode", usagecache.SyncProgress{
+		SourceID: "opencode", Phase: "batches", Done: 1, Total: 11, Messages: 8192, Tools: 13311,
+	})
+	first := c.jobSnapshot()
+	c.updateJobProgress("OpenCode", usagecache.SyncProgress{
+		SourceID: "opencode", Phase: "batches", Done: 2, Total: 11, Messages: 16384, Tools: 27276,
+	})
+	second := c.jobSnapshot()
+	if len(first.Logs) != 1 || !strings.Contains(first.Logs[0].Message, "8,192 messages") ||
+		len(second.Logs) != 1 || !strings.Contains(second.Logs[0].Message, "27,276 tool calls") {
+		t.Fatalf("expected a single evolving entry, got %v then %v", first.Logs, second.Logs)
+	}
+	c.updateJobProgress("OpenCode", usagecache.SyncProgress{
+		SourceID: "opencode", Phase: "write", Done: 8192, Total: 84029, Requests: 7643,
+	})
+	writing := c.jobSnapshot()
+	if len(writing.Logs) != 2 || writing.Logs[0] != second.Logs[0] || writing.Logs[1].SourceID != "opencode" ||
+		!strings.Contains(writing.Logs[1].Message, "7,643 model requests") {
+		t.Fatalf("expected both reading and indexing in Activity, got %v", writing.Logs)
+	}
+}
+
 // TestAutoSyncTickWrapsRawSource: a source left raw (startup sync never ran)
 // becomes cache-backed after one periodic tick, and a second tick keeps the
 // existing cached wrapper instead of churning it.

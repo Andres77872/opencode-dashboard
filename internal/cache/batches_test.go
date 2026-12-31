@@ -41,13 +41,18 @@ func TestInterruptedBatchPublication(t *testing.T) {
 			}
 			interrupted, cancel := context.WithCancel(ctx)
 			defer cancel()
+			var scanned SyncProgress
 			_, err = store.SyncSourceWithOptions(interrupted, src, SyncOptions{Cutoff: cutoff, Progress: func(p SyncProgress) {
-				if p.Phase == "sessions" && p.Done > 0 {
+				if p.Phase == "batches" && p.Done > 0 {
+					scanned = p
 					cancel()
 				}
 			}})
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("interrupted sync: %v", err)
+			}
+			if scanned.BytesRead == 0 || scanned.Messages == 0 {
+				t.Fatalf("first scan did not expose the work done before publication: %+v", scanned)
 			}
 			if got := queryInt(t, store.db, `SELECT COUNT(*) FROM message_index`); got != 0 {
 				t.Fatal("unpublished messages visible")
@@ -68,7 +73,17 @@ func TestInterruptedBatchPublication(t *testing.T) {
 			if len(prepared.parts) == 0 || !prepared.parts[0].reused {
 				t.Fatal("completed unit was not resumed")
 			}
-			if _, err = store.SyncSourceWithOptions(ctx, src, SyncOptions{Cutoff: cutoff}); err != nil {
+			var writes []SyncProgress
+			var summaries bool
+			report, err := store.SyncSourceWithOptions(ctx, src, SyncOptions{Cutoff: cutoff, Progress: func(p SyncProgress) {
+				switch p.Phase {
+				case "write":
+					writes = append(writes, p)
+				case "summaries":
+					summaries = true
+				}
+			}})
+			if err != nil {
 				t.Fatal(err)
 			}
 			if got := queryInt(t, store.db, `SELECT COUNT(*) FROM source_units WHERE payload IS NOT NULL`); got != 0 {
@@ -80,10 +95,13 @@ func TestInterruptedBatchPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := make(map[string]stats.MessageEntry)
-			var tools int
+			var tools, requests int
 			for _, row := range data.Messages {
 				want[row.Entry.ID] = row.Entry
 				tools += len(row.Tools)
+				if row.Entry.Role == "assistant" {
+					requests++
+				}
 			}
 			if len(got.Messages) != len(want) {
 				t.Fatalf("messages %d, want %d", len(got.Messages), len(want))
@@ -96,6 +114,22 @@ func TestInterruptedBatchPublication(t *testing.T) {
 			}
 			if n := queryInt(t, store.db, `SELECT COUNT(*) FROM tool_index`); int(n) != tools {
 				t.Fatalf("tool count %d, want %d", n, tools)
+			}
+			// Progress counts inputs. The completed source must agree with
+			// Overview even when several inputs update the same message ID.
+			if len(writes) < 2 || writes[0].Done != 0 || writes[0].Total != int64(len(data.Messages)) || !summaries {
+				t.Fatalf("write progress = %+v, summaries = %v", writes, summaries)
+			}
+			final := writes[len(writes)-1]
+			if final.Done != final.Total || final.Requests != requests || final.Tools != tools {
+				t.Fatalf("incomplete write progress: %+v", final)
+			}
+			overview, err := store.Overview(ctx, id, pq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int64(report.Messages) != overview.Messages || int64(report.Requests) != overview.Requests || report.Tools != tools {
+				t.Fatalf("report %+v, want %d messages, %d requests and %d tools", report, overview.Messages, overview.Requests, tools)
 			}
 		})
 	}

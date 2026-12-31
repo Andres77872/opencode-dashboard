@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"time"
 
 	"opencode-dashboard/internal/stats"
@@ -30,6 +31,29 @@ type BatchPlan struct {
 type BatchUnit struct {
 	Key, Signature string
 	Bytes          int64
+}
+
+type batchReadKey struct{}
+type byteCounter func(int)
+
+// WithBatchReadProgress scopes byte counts to the initial history scan.
+// Multiple readers can report concurrently. Only lengths leave the reader.
+func WithBatchReadProgress(ctx context.Context, report func(int)) context.Context {
+	return context.WithValue(ctx, batchReadKey{}, byteCounter(report))
+}
+
+// TrackBatchReads measures decoded transcript bytes, including compressed
+// rollouts. Ordinary dashboard reads have no observer.
+func TrackBatchReads(ctx context.Context, r io.Reader) io.Reader {
+	if count, ok := ctx.Value(batchReadKey{}).(byteCounter); ok {
+		return io.TeeReader(r, count)
+	}
+	return r
+}
+
+func (count byteCounter) Write(p []byte) (int, error) {
+	count(len(p))
+	return len(p), nil
 }
 
 // FileUnit identifies the exact inputs, including the representation (.zst

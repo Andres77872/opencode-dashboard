@@ -924,6 +924,7 @@ type cacheJobState struct {
 	FinishedAtMS    int64
 	Error           string
 	Logs            []web.CacheLogEntry
+	lastLogProgress bool
 }
 
 func resolveDBSelection(flagDB string, channel string) (dbSelection, error) {
@@ -1723,6 +1724,7 @@ func (c *cacheRuntime) runSyncJob(ctx context.Context, targets []source.Source, 
 		sourceCtx, cancel := context.WithCancel(ctx)
 		c.mu.Lock()
 		c.job.CurrentSourceID = id
+		c.job.Phase, c.job.ItemsDone, c.job.ItemsTotal = "", 0, 0
 		c.sourceCancel = cancel
 		c.mu.Unlock()
 		if !c.sourceEnabled(id) {
@@ -1749,7 +1751,10 @@ func (c *cacheRuntime) runSyncJob(ctx context.Context, targets []source.Source, 
 			errs = append(errs, fmt.Errorf("%s is unavailable: %s", info.Label, info.Diagnostics.Reason))
 			continue
 		}
-		c.setCurrentSource(info.ID, syncStartMessage(info.Label, mode))
+		c.mu.Lock()
+		c.job.UpdatedAtMS = nowMilli()
+		c.appendLogLocked("info", info.ID, "Checking "+info.Label+" cache")
+		c.mu.Unlock()
 		c.log().Info("cache job: syncing source", "source", info.ID, "mode", mode)
 		if !c.sourceEnabled(info.ID) {
 			cancel()
@@ -1757,7 +1762,7 @@ func (c *cacheRuntime) runSyncJob(ctx context.Context, targets []source.Source, 
 		report, err := c.store.SyncSourceWithOptions(sourceCtx, src, usagecache.SyncOptions{
 			Mode:     mode,
 			Cutoff:   cutoff,
-			Progress: c.updateJobProgress,
+			Progress: func(p usagecache.SyncProgress) { c.updateJobProgress(info.Label, p) },
 		})
 		cancel()
 		c.mu.Lock()
@@ -1779,7 +1784,6 @@ func (c *cacheRuntime) runSyncJob(ctx context.Context, targets []source.Source, 
 			errs = append(errs, fmt.Errorf("%s: %w", info.Label, err))
 			continue
 		}
-		c.logSyncReport(info.ID, info.Label, report)
 		// Only swap in a cached wrapper on the live->cached transition: an
 		// already-cached source's registry entry wraps this same live source
 		// and store, and re-wrapping would orphan the old wrapper's fill
@@ -1800,7 +1804,7 @@ func (c *cacheRuntime) runSyncJob(ctx context.Context, targets []source.Source, 
 		c.cached[info.ID] = true
 		c.job.Completed++
 		c.job.UpdatedAtMS = nowMilli()
-		c.appendLogLocked("info", info.ID, fmt.Sprintf("Finished %s", info.Label))
+		c.appendLogLocked("info", info.ID, syncResultMessage(info.Label, report))
 		c.mu.Unlock()
 		c.log().Info("cache job: source done", "source", info.ID, "messages", report.Messages, "tools", report.Tools)
 	}
@@ -1813,50 +1817,6 @@ func (c *cacheRuntime) runSyncJob(ctx context.Context, targets []source.Source, 
 	c.finishJob(err)
 	c.startPendingPricingSync()
 	c.startPendingInitialSync()
-}
-
-// updateJobProgress records page-level progress for the source currently being
-// consolidated. It only touches the numeric fields — progress never spams the
-// job log list.
-func (c *cacheRuntime) updateJobProgress(p usagecache.SyncProgress) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.job.Phase = p.Phase
-	c.job.ItemsDone = p.Done
-	c.job.ItemsTotal = p.Total
-	c.job.UpdatedAtMS = nowMilli()
-}
-
-func syncStartMessage(label string, mode usagecache.SyncMode) string {
-	if mode == usagecache.SyncModeRebuild {
-		return fmt.Sprintf("Clearing and rebuilding %s cache", label)
-	}
-	return fmt.Sprintf("Resyncing %s cache", label)
-}
-
-func (c *cacheRuntime) logSyncReport(sourceID source.SourceID, label string, report usagecache.SyncReport) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	window := "from the beginning"
-	if !report.Since.IsZero() {
-		window = "after " + formatCacheLogTime(report.Since)
-	}
-	if !report.FreshThrough.IsZero() {
-		window += " through " + formatCacheLogTime(report.FreshThrough)
-	}
-	if report.Mode == usagecache.SyncModeRebuild {
-		c.appendLogLocked("info", sourceID, fmt.Sprintf("Rebuilt %s cache %s", label, window))
-	} else {
-		c.appendLogLocked("info", sourceID, fmt.Sprintf("Resynced %s cache %s", label, window))
-	}
-	if report.Messages == 0 {
-		c.appendLogLocked("info", sourceID, "No eligible messages found in the sync window")
-	} else {
-		c.appendLogLocked("info", sourceID, fmt.Sprintf("Consolidated %d messages and %d tool events", report.Messages, report.Tools))
-	}
-	if !report.FreshThrough.IsZero() {
-		c.appendLogLocked("info", sourceID, fmt.Sprintf("Consolidated through %s; newer activity loads live from the source", formatCacheLogTime(report.FreshThrough)))
-	}
 }
 
 func formatCacheLogTime(value time.Time) string {
@@ -1918,9 +1878,14 @@ func (c *cacheRuntime) startJobLocked(selected string, targets []source.Source, 
 	if target == "" {
 		target = "all"
 	}
-	message := fmt.Sprintf("Started incremental database resync for %s", target)
-	if mode == usagecache.SyncModeRebuild {
-		message = fmt.Sprintf("Started clear-and-rebuild database sync for %s", target)
+	message := "Started database resync"
+	switch {
+	case mode == usagecache.SyncModeRebuild:
+		message = "Started database rebuild"
+	case target == "startup":
+		message = "Started indexing at startup"
+	case target == "auto":
+		message = "Started scheduled database sync"
 	}
 	c.job = cacheJobState{
 		Running:      true,
@@ -1938,20 +1903,9 @@ func (c *cacheRuntime) startJobLocked(selected string, targets []source.Source, 
 		}, {
 			TimeMS:  now,
 			Level:   "info",
-			Message: fmt.Sprintf("Finalizing content through %s; newer activity stays mirrored from raw data", formatCacheLogTime(cutoff)),
+			Message: fmt.Sprintf("Indexing activity before %s · newer activity stays live", formatCacheLogTime(cutoff)),
 		}},
 	}
-}
-
-func (c *cacheRuntime) setCurrentSource(id source.SourceID, message string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.job.CurrentSourceID = id
-	c.job.Phase = ""
-	c.job.ItemsDone = 0
-	c.job.ItemsTotal = 0
-	c.job.UpdatedAtMS = nowMilli()
-	c.appendLogLocked("info", id, message)
 }
 
 func (c *cacheRuntime) finishJob(syncErr error) {
@@ -1982,6 +1936,7 @@ func (c *cacheRuntime) appendLogLocked(level string, sourceID source.SourceID, m
 		SourceID: string(sourceID),
 		Message:  message,
 	}
+	c.job.lastLogProgress = false
 	c.job.Logs = append(c.job.Logs, entry)
 	const maxCacheLogs = 100
 	if len(c.job.Logs) > maxCacheLogs {

@@ -124,7 +124,7 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool, see
 	if metadata && file.Size > 0 && !isCompressedRollout(file.Path) {
 		input = io.LimitReader(fh, file.Size)
 	}
-	reader := bufio.NewReaderSize(input, 128*1024)
+	reader := bufio.NewReaderSize(source.TrackBatchReads(ctx, input), 128*1024)
 	records := make([]codexRecord, 0)
 	var diag parseDiagnostics
 	var journal source.JournalSeed[journalRecord]
