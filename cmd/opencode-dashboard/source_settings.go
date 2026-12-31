@@ -51,8 +51,8 @@ func buildConfiguredRegistry(cache *cacheRuntime, st *store.Store, selection dbS
 		openSrc = opencodesource.New(st, opencodesource.WithPath(selection.Path, selection.Source))
 	}
 	srcs := []source.Source{openSrc,
-		claudecode.New(claudecode.Options{ClaudeHome: claude.Path, PathSource: claude.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
-		codex.New(codex.Options{CodexHome: codexHome.Path, PathSource: codexHome.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
+		claudecode.New(claudecode.Options{Journal: cache.journalStore(), ClaudeHome: claude.Path, PathSource: claude.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
+		codex.New(codex.Options{Journal: cache.journalStore(), CodexHome: codexHome.Path, PathSource: codexHome.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
 		kimicode.New(kimicode.Options{KimiHome: kimi.Path, PathSource: kimi.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
 		qwencode.New(qwencode.Options{QwenHome: qwen.Path, PathSource: qwen.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),
 		antigravity.New(antigravity.Options{Home: ag.Path, PathSource: ag.Source, PricingAliases: extra.pricingAliases, PricingRates: rates}),

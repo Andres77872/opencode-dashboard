@@ -35,13 +35,17 @@ type parsedToolUse struct {
 }
 
 type parsedToolResult struct {
-	ToolUseID string
-	Content   any
-	IsError   bool
-	SpillFile string
+	origin      *journalLine
+	originIndex int
+	ToolUseID   string
+	Content     any
+	IsError     bool
+	SpillFile   string
 }
 
 type parsedRecord struct {
+	origin       *journalLine
+	readTitle    func() string
 	semantic     string // preserved before releasing content during consolidation
 	File         transcriptFile
 	Line         int
@@ -81,10 +85,10 @@ type parsedRecord struct {
 }
 
 func parseTranscriptFile(ctx context.Context, file transcriptFile) ([]parsedRecord, parseDiagnostics, error) {
-	return readTranscript(ctx, file, false)
+	return readTranscript(ctx, file, false, nil)
 }
 
-func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]parsedRecord, parseDiagnostics, error) {
+func readTranscript(ctx context.Context, file transcriptFile, metadata bool, seed source.JournalStore) ([]parsedRecord, parseDiagnostics, error) {
 	fh, err := os.Open(file.Path)
 	if err != nil {
 		return nil, parseDiagnostics{}, err
@@ -100,6 +104,7 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 	reader := bufio.NewReaderSize(input, 128*1024)
 	records := make([]parsedRecord, 0)
 	var diag parseDiagnostics
+	var journal source.JournalSeed[journalRecord]
 	lineNo := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -109,6 +114,14 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 		if line != "" {
 			lineNo++
 			record, ok, malformed := parseLine(file, lineNo, line)
+			if seed != nil && err == nil {
+				ref := journal.Next(len(line), malformed, !malformed && !ok)
+				if ok {
+					projected := projectRecordForJournal(record, ref)
+					journal.Add(projected)
+					record.semantic = projected.Semantic
+				}
+			}
 			if malformed {
 				diag.MalformedLines++
 			} else if !ok {
@@ -117,7 +130,9 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 				if metadata {
 					// Deduplication depends on the original text and tool payloads.
 					// After hashing only the existence of user text and tool identities matter.
-					record.semantic = recordSemanticFingerprint(recordSessionID(record), record)
+					if record.semantic == "" {
+						record.semantic = recordSemanticFingerprint(recordSessionID(record), record)
+					}
 					if hasUserPromptText(record) {
 						record.TextParts = []string{""}
 					}
@@ -140,6 +155,9 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 			break
 		}
 		return nil, diag, err
+	}
+	if seed != nil {
+		journal.Save(ctx, seed, source.SourceClaudeCode, fh, file.Size, file.ModTime)
 	}
 	return records, diag, nil
 }

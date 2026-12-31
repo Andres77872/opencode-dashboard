@@ -93,7 +93,7 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 }
 
 func transcriptStat(file transcriptFile) (string, int64, time.Time) {
-	return file.Path, file.Size, file.ModTime
+	return file.Path + "\x00" + file.Identity, file.Size, file.ModTime
 }
 
 func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
@@ -112,7 +112,11 @@ func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (s
 		var records []parsedRecord
 		seen := make(map[string]bool)
 		for _, file := range files {
-			parsed, d, err := readTranscript(ctx, file, true)
+			var seed source.JournalStore
+			if !pq.ToTime.IsZero() && !file.ModTime.Before(pq.ToTime.Add(-boundedLoadMargin)) {
+				seed = s.opts.Journal
+			}
+			parsed, d, err := readTranscript(ctx, file, true, seed)
 			if err != nil {
 				return source.ConsolidationData{}, nil, err
 			}

@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -261,6 +262,10 @@ func (r *Registry) ListWithRevision(ctx context.Context) ([]SourceInfo, int64) {
 // Entries that are placeholders (nil source) or report Available == false are skipped.
 // It is used by the cross-source aggregator (see AggregateOverview).
 func (r *Registry) Available(ctx context.Context) []Source {
+	return r.availableExcept(ctx, nil)
+}
+
+func (r *Registry) availableExcept(ctx context.Context, exclude []SourceID) []Source {
 	if r == nil {
 		return nil
 	}
@@ -270,7 +275,7 @@ func (r *Registry) Available(ctx context.Context) []Source {
 	r.mu.RLock()
 	entries := make([]registryEntry, 0, len(r.order))
 	for _, id := range r.order {
-		if entry := r.entries[id]; entry.source != nil && !r.disabled[id] {
+		if entry := r.entries[id]; entry.source != nil && !r.disabled[id] && !slices.Contains(exclude, id) {
 			entries = append(entries, entry)
 		}
 	}

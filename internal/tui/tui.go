@@ -20,8 +20,18 @@ type QuotaProvider interface {
 	Quotas(ctx context.Context) quota.Response
 }
 
+// IndexProgress lists sources awaiting a usable cache. Each snapshot owns
+// its Pending slice so in-flight queries can retain it across UI updates.
+type IndexProgress struct {
+	Pending     []source.SourceID
+	Current     source.SourceID
+	Done, Total int64
+}
+
 type Options struct {
 	Version string
+	// IndexProgress is optional. With no cache, read sources directly.
+	IndexProgress func() IndexProgress
 	// Quotas feeds the Quotas tab and the Overview quota strip. Nil leaves
 	// both reporting that quotas are unavailable.
 	Quotas QuotaProvider

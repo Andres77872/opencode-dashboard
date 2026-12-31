@@ -451,7 +451,9 @@ func cmdTUI(args []string) error {
 	}
 	defer rt.Close()
 
-	return tui.Run(rt.registry, tui.Options{Version: version.BuildInfo(), Quotas: rt.quotas})
+	return tui.Run(rt.registry, tui.Options{
+		Version: version.BuildInfo(), Quotas: rt.quotas, IndexProgress: rt.cache.tuiIndexProgress,
+	})
 }
 
 // dashboardFlags are the data-source and cache flags the web and tui commands
@@ -903,6 +905,9 @@ func (c *cacheRuntime) log() *slog.Logger {
 }
 
 type cacheJobState struct {
+	// Keep the initial targets after they leave the queue. A source becomes
+	// usable by the terminal as soon as its cached wrapper is registered.
+	initial         []source.SourceID
 	Running         bool
 	Status          string
 	Mode            usagecache.SyncMode
@@ -949,6 +954,13 @@ func validateCacheFlags(noCache, rebuildCache bool) error {
 		return fmt.Errorf("--no-cache cannot be combined with --rebuild-cache")
 	}
 	return nil
+}
+
+func (c *cacheRuntime) journalStore() source.JournalStore {
+	if c == nil || c.disabled || c.store == nil {
+		return nil
+	}
+	return c.store
 }
 
 func openCacheRuntime(ctx context.Context, selection config.PathSelection, rebuild bool, disabled bool) (*cacheRuntime, error) {
@@ -1094,7 +1106,7 @@ func buildWebRegistry(cache *cacheRuntime, st *store.Store, selection dbSelectio
 		return nil, err
 	}
 
-	claude := claudecode.New(claudecode.Options{ClaudeHome: claudeSelection.Path, PathSource: claudeSelection.Source, PricingAliases: extra.pricingAliases, PricingRates: pricingRates})
+	claude := claudecode.New(claudecode.Options{Journal: cache.journalStore(), ClaudeHome: claudeSelection.Path, PathSource: claudeSelection.Source, PricingAliases: extra.pricingAliases, PricingRates: pricingRates})
 	claudeInfo := claude.Info(context.Background())
 	claudeConfigured := startup == source.SourceClaudeCode || explicitClaudeHome != "" || os.Getenv(config.EnvClaudeConfigDir) != ""
 	if claudeInfo.Available {
@@ -1107,7 +1119,7 @@ func buildWebRegistry(cache *cacheRuntime, st *store.Store, selection dbSelectio
 		}
 	}
 
-	codexSrc := codex.New(codex.Options{CodexHome: codexSelection.Path, PathSource: codexSelection.Source, PricingAliases: extra.pricingAliases, PricingRates: pricingRates})
+	codexSrc := codex.New(codex.Options{Journal: cache.journalStore(), CodexHome: codexSelection.Path, PathSource: codexSelection.Source, PricingAliases: extra.pricingAliases, PricingRates: pricingRates})
 	codexInfo := codexSrc.Info(context.Background())
 	codexConfigured := startup == source.SourceCodex || explicitCodexHome != "" || os.Getenv(config.EnvCodexHome) != ""
 	if codexInfo.Available {
@@ -1339,8 +1351,9 @@ func (c *cacheRuntime) startPendingInitialSync() {
 		c.mu.Unlock()
 		return
 	}
-	targets := make([]source.Source, 0, len(c.pendingInitial))
-	for _, id := range c.pendingInitial {
+	initial := c.pendingInitial
+	targets := make([]source.Source, 0, len(initial))
+	for _, id := range initial {
 		if src := c.live[id]; src != nil && c.sourceEnabled(id) {
 			targets = append(targets, src)
 		}
@@ -1351,6 +1364,7 @@ func (c *cacheRuntime) startPendingInitialSync() {
 		return
 	}
 	c.startJobLocked("startup", targets, usagecache.SyncModeIncremental, cutoff)
+	c.job.initial = initial
 	c.mu.Unlock()
 	ids := make([]string, 0, len(targets))
 	for _, src := range targets {
@@ -1359,6 +1373,33 @@ func (c *cacheRuntime) startPendingInitialSync() {
 	c.log().Info("cache: starting initial background consolidation; views serve live data until it finishes",
 		"sources", strings.Join(ids, ","))
 	c.launchSyncJob(targets, usagecache.SyncModeIncremental, cutoff)
+}
+
+// tuiIndexProgress only inspects in-memory job state. Polling the terminal
+// must not trigger discovery, read the database, or block the sync worker.
+func (c *cacheRuntime) tuiIndexProgress() tui.IndexProgress {
+	var progress tui.IndexProgress
+	if c == nil || c.disabled || c.store == nil {
+		return progress
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	include := func(ids []source.SourceID) {
+		for _, id := range ids {
+			if !c.cached[id] && c.sourceEnabled(id) {
+				progress.Pending = append(progress.Pending, id)
+				if id == c.job.CurrentSourceID {
+					progress.Current = id
+					progress.Done, progress.Total = c.job.ItemsDone, c.job.ItemsTotal
+				}
+			}
+		}
+	}
+	if c.job.Running {
+		include(c.job.initial)
+	}
+	include(c.pendingInitial)
+	return progress
 }
 
 func (c *cacheRuntime) rememberSource(src source.Source) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -73,6 +74,9 @@ type turnContextRecord struct {
 }
 
 type eventMsgRecord struct {
+	origin             *journalLine
+	readTitle          func() string
+	replayKey          string
 	PayloadType        string
 	TurnID             string
 	ServiceTier        string
@@ -91,21 +95,23 @@ type eventMsgRecord struct {
 }
 
 type responseItemRecord struct {
-	ItemType string
-	TurnID   string
-	Role     string
-	Text     string
-	CallID   string
-	ToolName string
-	Status   string
-	IsError  bool
+	origin    *journalLine
+	readTitle func() string
+	ItemType  string
+	TurnID    string
+	Role      string
+	Text      string
+	CallID    string
+	ToolName  string
+	Status    string
+	IsError   bool
 }
 
 func parseTranscriptFile(ctx context.Context, file transcriptFile) ([]codexRecord, parseDiagnostics, error) {
-	return readTranscript(ctx, file, false)
+	return readTranscript(ctx, file, false, nil)
 }
 
-func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]codexRecord, parseDiagnostics, error) {
+func readTranscript(ctx context.Context, file transcriptFile, metadata bool, seed source.JournalStore) ([]codexRecord, parseDiagnostics, error) {
 	fh, err := openRollout(file.Path)
 	if err != nil {
 		return nil, parseDiagnostics{}, err
@@ -121,6 +127,7 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 	reader := bufio.NewReaderSize(input, 128*1024)
 	records := make([]codexRecord, 0)
 	var diag parseDiagnostics
+	var journal source.JournalSeed[journalRecord]
 	lineNo := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -130,6 +137,16 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 		if line != "" {
 			lineNo++
 			record, ok, malformed := parseLine(file, lineNo, line)
+			if seed != nil && err == nil {
+				ref := journal.Next(len(line), malformed, !malformed && !ok && !ignoredTopLevelTypes[record.TopType])
+				if ok {
+					projected := projectRecordForJournal(record, ref)
+					journal.Add(projected)
+					if record.Response != nil {
+						record.semantic = projected.Semantic
+					}
+				}
+			}
 			switch {
 			case malformed:
 				diag.MalformedLines++
@@ -141,7 +158,9 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 				if metadata && record.Response != nil {
 					// Display strings do not affect request boundaries or status, but
 					// are part of record identity. User events retain their replay key.
-					record.semantic = stableRecordDedupeKey(record, "metadata")
+					if record.semantic == "" {
+						record.semantic = stableRecordDedupeKey(record, "metadata")
+					}
 					record.Response.Text = ""
 				}
 				records = append(records, record)
@@ -154,6 +173,9 @@ func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]
 			break
 		}
 		return nil, diag, err
+	}
+	if f, plain := fh.(*os.File); plain && seed != nil {
+		journal.Save(ctx, seed, source.SourceCodex, f, file.Size, file.ModTime)
 	}
 	return records, diag, nil
 }

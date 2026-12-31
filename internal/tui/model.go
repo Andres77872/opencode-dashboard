@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,9 +17,9 @@ import (
 const (
 	// autoRefreshInterval is how often usage and quotas reload on their own.
 	autoRefreshInterval = 60 * time.Second
-	// clockInterval re-renders relative labels ("updated 40s ago") between
-	// loads; it never touches data.
+	// Poll faster only while the first indexes are being published.
 	clockInterval = 10 * time.Second
+	indexInterval = time.Second
 
 	sessionsPageSizeMin = 10
 	sessionsPageSizeMax = 50
@@ -85,7 +86,7 @@ type quotasLoadedMsg struct {
 // never leaves two tick chains running.
 type autoRefreshTickMsg struct{ gen int }
 
-// clockTickMsg only asks for a re-render.
+// clockTickMsg refreshes relative labels and observes index transitions.
 type clockTickMsg struct{}
 
 type model struct {
@@ -95,6 +96,7 @@ type model struct {
 	srcInfo        source.SourceInfo // cached Info() for the status bar
 	srcErr         error
 	opts           Options
+	index          IndexProgress
 	now            func() time.Time
 
 	styles styles
@@ -160,8 +162,29 @@ func newModel(reg *source.Registry, startup source.SourceID, opts Options) *mode
 		sessions:       sessionTableState{page: 1, sort: stats.SessionSortNewest},
 		autoRefresh:    true,
 	}
+	m.readIndexProgress()
 	m.resolveSource()
 	return m
+}
+
+// Never count an incomplete aggregate as final once an index is published.
+// Changes in the batch counters alone only require a redraw.
+func (m *model) readIndexProgress() bool {
+	if m.opts.IndexProgress == nil {
+		return false
+	}
+	previous := m.index.Pending
+	m.index = m.opts.IndexProgress()
+	if slices.Equal(previous, m.index.Pending) {
+		return false
+	}
+	m.aggLoaded = false
+	m.aggErr = nil
+	return true
+}
+
+func (m *model) waitingForIndex() bool {
+	return slices.Contains(m.index.Pending, m.selectedSource)
 }
 
 // resolveSource resolves the selected source from the registry and caches its Info.
@@ -206,9 +229,17 @@ func (m *model) typing() bool {
 // loadAllForCurrent refetches every per-source tab for the active source and
 // global period.
 func (m *model) loadAllForCurrent() tea.Cmd {
-	m.loading = true
 	m.loadSeq++
 	m.sessionsSeq++
+	// The snapshot supersedes any outstanding page. Its stale reply will
+	// be ignored and therefore cannot clear the page's busy flag later.
+	m.sessionsLoading = false
+	m.loading = !m.waitingForIndex()
+	if !m.loading {
+		m.loaded = false
+		m.loadErr = nil
+		return nil
+	}
 	if size := m.sessionsPageSize(); size != m.sessions.pageSize {
 		// A different page size renumbers every page; start over at the top.
 		m.sessions.pageSize = size
@@ -228,6 +259,9 @@ func (m *model) loadAllForCurrent() tea.Cmd {
 
 // loadSessions refetches only the sessions page (pagination, sort, filter).
 func (m *model) loadSessions() tea.Cmd {
+	if m.waitingForIndex() {
+		return nil
+	}
 	m.sessionsLoading = true
 	m.sessionsSeq++
 	return loadSessionsCmd(m.src, m.currentSessionQuery(), m.sessionsSeq)
@@ -236,7 +270,7 @@ func (m *model) loadSessions() tea.Cmd {
 func (m *model) loadAggregate() tea.Cmd {
 	m.aggLoading = true
 	m.aggSeq++
-	return loadAggregateCmd(m.registry, m.period, m.aggSeq)
+	return loadAggregateCmd(m.registry, m.period, m.aggSeq, m.index.Pending...)
 }
 
 // loadQuotas refetches provider quotas. They are independent of the source and
@@ -271,12 +305,13 @@ func (m *model) refresh() tea.Cmd {
 		if !m.registry.Enabled(m.selectedSource) {
 			for _, info := range m.registry.List(context.Background()) {
 				if info.Enabled && info.Available {
-					m.selectedSource = info.ID
+					m.selectSource(info.ID)
 					break
 				}
 			}
 		}
 	}
+	m.readIndexProgress()
 	m.resolveSource()
 	return tea.Batch(m.reloadAll(), m.loadQuotas())
 }
@@ -289,12 +324,16 @@ func autoRefreshTick(gen int) tea.Cmd {
 	return tickAfter(autoRefreshInterval, func(time.Time) tea.Msg { return autoRefreshTickMsg{gen: gen} })
 }
 
-func clockTick() tea.Cmd {
-	return tickAfter(clockInterval, func(time.Time) tea.Msg { return clockTickMsg{} })
+func (m *model) clockTick() tea.Cmd {
+	interval := clockInterval
+	if len(m.index.Pending) != 0 {
+		interval = indexInterval
+	}
+	return tickAfter(interval, func(time.Time) tea.Msg { return clockTickMsg{} })
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(m.reloadAll(), m.loadQuotas(), autoRefreshTick(m.autoGen), clockTick())
+	return tea.Batch(m.reloadAll(), m.loadQuotas(), autoRefreshTick(m.autoGen), m.clockTick())
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -389,7 +428,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.refresh(), next)
 
 	case clockTickMsg:
-		return m, clockTick()
+		// Completing the initial load is independent of the auto-refresh
+		// toggle. Resolve again to pick up the newly registered wrapper.
+		if m.readIndexProgress() {
+			m.resolveSource()
+			return m, tea.Batch(m.reloadAll(), m.clockTick())
+		}
+		return m, m.clockTick()
 
 	case tea.KeyPressMsg:
 		return m.updateKey(msg)
@@ -694,7 +739,7 @@ var errSourceUnavailable = errors.New("selected source is unavailable")
 // with source.AggregateOverview — the function behind GET /api/v1/overview/all.
 // The outer timeout is a coarse safety bound; per-source fan-out and timeouts
 // are handled inside it so partial results still come back.
-func loadAggregateCmd(reg *source.Registry, pq stats.PeriodQuery, seq int) tea.Cmd {
+func loadAggregateCmd(reg *source.Registry, pq stats.PeriodQuery, seq int, exclude ...source.SourceID) tea.Cmd {
 	return func() tea.Msg {
 		if reg == nil {
 			return aggregateLoadedMsg{seq: seq, err: errors.New("source registry is not configured")}
@@ -704,6 +749,7 @@ func loadAggregateCmd(reg *source.Registry, pq stats.PeriodQuery, seq int) tea.C
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		all, err := source.AggregateOverview(ctx, reg, pq, source.AggregateOptions{
+			ExcludeSources:   exclude,
 			IncludeTrend:     true,
 			TopN:             5,
 			PerSourceTimeout: 10 * time.Second,

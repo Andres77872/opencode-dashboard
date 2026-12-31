@@ -33,6 +33,7 @@ const (
 )
 
 type Options struct {
+	Journal             source.JournalStore
 	CodexHome           string
 	PathSource          string
 	PricingSnapshotPath string
@@ -46,6 +47,8 @@ type Source struct {
 	fullLoad    source.LoadGate
 	boundedLoad source.LoadGate
 	recent      source.Recent[*snapshot]
+	journal     source.Journal[journalRecord]
+	headers     source.Recent[fileThreadMeta]
 	opts        Options
 
 	mu             sync.Mutex
@@ -229,17 +232,21 @@ func (s *Source) Messages(ctx context.Context, pq stats.PeriodQuery, page, limit
 	return snap.messages(pq, page, limit, sort)
 }
 func (s *Source) MessageByID(ctx context.Context, id string) (*stats.MessageDetail, error) {
-	// A fresh bounded snapshot usually already holds recent messages (the
-	// consolidation collect lists with FromTime and then fetches details);
-	// fall back to the full snapshot only on a miss.
+	// Resolve only the original lines for a recent request, outside the lock.
 	s.mu.Lock()
+	var message *messageRecord
 	if s.bounded != nil && time.Since(s.boundedLoadedAt) <= s.opts.SnapshotTTL {
-		if detail := s.bounded.messageByID(id); detail != nil {
-			s.mu.Unlock()
-			return detail, nil
-		}
+		message = s.bounded.messageMap[id]
 	}
 	s.mu.Unlock()
+	if message != nil {
+		if detail := message.loadDetail(ctx); detail != nil {
+			return detail, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	// Resolve by the message's own thread: parse just that thread's file(s)
 	// rather than the entire corpus, which is what keeps this lookup under the
@@ -304,6 +311,8 @@ func (s *Source) Invalidate() {
 	defer s.mu.Unlock()
 	s.generation++
 	s.recent.Clear()
+	s.journal.Clear()
+	s.headers.Clear()
 	s.snapshot = nil
 	s.loadedAt = time.Time{}
 	s.bounded = nil
@@ -431,16 +440,20 @@ func (s *Source) parseFiles(ctx context.Context, files []transcriptFile, diag so
 }
 
 func (s *Source) parseFileRecords(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics) ([]codexRecord, source.SourceDiagnostics, error) {
-	return readRecords(ctx, files, diag, false)
+	return readRecords(ctx, files, diag, false, nil, time.Time{})
 }
 
-func readRecords(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics, metadata bool) ([]codexRecord, source.SourceDiagnostics, error) {
+func readRecords(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics, metadata bool, journal source.JournalStore, cutoff time.Time) ([]codexRecord, source.SourceDiagnostics, error) {
 	records := make([]codexRecord, 0)
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, diag, err
 		}
-		parsed, parseDiag, err := readTranscript(ctx, file, metadata)
+		var seed source.JournalStore
+		if !cutoff.IsZero() && !file.ModTime.Before(cutoff.Add(-boundedLoadMargin)) && !isCompressedRollout(file.Path) {
+			seed = journal
+		}
+		parsed, parseDiag, err := readTranscript(ctx, file, metadata, seed)
 		if err != nil {
 			if os.IsNotExist(err) {
 				diag.Reason = appendReason(diag.Reason, "some Codex transcript files disappeared during scan")

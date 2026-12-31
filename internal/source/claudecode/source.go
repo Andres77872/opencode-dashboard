@@ -35,6 +35,7 @@ const (
 
 // Options configures the passive Claude Code JSONL source.
 type Options struct {
+	Journal             source.JournalStore
 	ClaudeHome          string
 	PathSource          string
 	PricingSnapshotPath string
@@ -50,6 +51,7 @@ type Source struct {
 	fullLoad    source.LoadGate
 	boundedLoad source.LoadGate
 	recent      source.Recent[*snapshot]
+	journal     source.Journal[journalRecord]
 	opts        Options
 
 	mu             sync.Mutex
@@ -266,17 +268,21 @@ func (s *Source) MessageByID(ctx context.Context, id string) (*stats.MessageDeta
 	if !strings.HasPrefix(id, claudeSourceID+":") {
 		return nil, nil // not an id this source issues (see synthesizeMessageID)
 	}
-	// A fresh bounded snapshot usually already holds recent messages (the
-	// consolidation collect lists with FromTime and then fetches details);
-	// fall back to the full snapshot only on a miss.
+	// Resolve only the original lines for a recent request, outside the lock.
 	s.mu.Lock()
+	var message *messageRecord
 	if s.bounded != nil && time.Since(s.boundedLoadedAt) <= s.opts.SnapshotTTL {
-		if detail := s.bounded.messageByID(id); detail != nil {
-			s.mu.Unlock()
-			return detail, nil
-		}
+		message = s.bounded.messageMap[id]
 	}
 	s.mu.Unlock()
+	if message != nil {
+		if detail := message.loadDetail(ctx); detail != nil {
+			return detail, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if snap := s.freshSnapshot(); snap != nil {
 		return snap.messageByID(id), nil
 	}
@@ -351,6 +357,7 @@ func (s *Source) Invalidate() {
 	defer s.mu.Unlock()
 	s.generation++
 	s.recent.Clear()
+	s.journal.Clear()
 	s.snapshot = nil
 	s.loadedAt = time.Time{}
 	s.bounded = nil

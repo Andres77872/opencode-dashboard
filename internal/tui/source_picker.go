@@ -43,11 +43,10 @@ func (m *model) openSourcePicker() {
 	m.sourcePicker = sourcePickerOverlayState{visible: true, sources: infos, cursor: cursor}
 }
 
-// switchSource swaps the active source and hard-resets all view/overlay state so
-// no stale data from the previous source survives, then refetches everything.
-func (m *model) switchSource(id source.SourceID) (tea.Model, tea.Cmd) {
+// Both a manual selection and a fallback after a web preference change
+// start on page one, without carrying over another source's filters.
+func (m *model) selectSource(id source.SourceID) {
 	m.selectedSource = id
-	m.resolveSource()
 
 	// Preserve the source-independent Overview aggregate so it doesn't flash empty
 	// while the per-source tabs reload for the newly selected source.
@@ -62,7 +61,15 @@ func (m *model) switchSource(id source.SourceID) (tea.Model, tea.Cmd) {
 	m.loadErr = nil
 	m.sessionsLoading = false
 	m.sourcePicker = sourcePickerOverlayState{}
+}
 
+func (m *model) switchSource(id source.SourceID) (tea.Model, tea.Cmd) {
+	m.selectSource(id)
+	changed := m.readIndexProgress()
+	m.resolveSource()
+	if changed {
+		return m, m.reloadAll()
+	}
 	return m, m.loadAllForCurrent()
 }
 

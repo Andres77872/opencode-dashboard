@@ -52,6 +52,8 @@ type sessionRecord struct {
 }
 
 type messageRecord struct {
+	pieces           []*journalLine
+	readTitle        func() string
 	Entry            stats.MessageEntry
 	TextParts        []stats.MessagePart
 	ReasoningParts   []stats.MessagePart
@@ -308,8 +310,9 @@ func (s *snapshot) applyEvent(state *threadState, event *eventMsgRecord, timesta
 		// and stays suppressed; an unseen prompt is the thread's own activity
 		// and ends replay mode.
 		seenText := s.seenUserTextFor(state.sessionID)
+		key := nonEmpty(event.replayKey, event.Text)
 		if state.replay {
-			if _, replayed := seenText[event.Text]; replayed {
+			if _, replayed := seenText[key]; replayed {
 				s.discardPending(state)
 				break
 			}
@@ -317,11 +320,15 @@ func (s *snapshot) applyEvent(state *threadState, event *eventMsgRecord, timesta
 		}
 		s.flushPending(state)
 		msg := s.buildMessage(state, "user", timestamp)
+		msg.readTitle = event.readTitle
+		if event.origin != nil {
+			msg.pieces = append(msg.pieces, event.origin)
+		}
 		if event.Text != "" {
 			msg.TextParts = append(msg.TextParts, redactAndTruncateMessagePart("text", event.Text))
 		}
 		s.registerMessage(state, msg)
-		seenText[event.Text] = struct{}{}
+		seenText[key] = struct{}{}
 		state.userSeq++
 	case "agent_message":
 		// Assistant mirrors are intentionally ignored when response_item.message is
@@ -330,6 +337,9 @@ func (s *snapshot) applyEvent(state *threadState, event *eventMsgRecord, timesta
 		s.applyTokenCount(state, event, timestamp)
 	case "patch_apply_end", "web_search_end", "mcp_tool_call_end":
 		if event.CallID != "" && state.pending != nil {
+			if event.origin != nil {
+				state.pending.pieces = append(state.pending.pieces, event.origin)
+			}
 			state.pending.applyToolStatus(event.CallID, event.Status, timestamp)
 		}
 	case "task_complete":
@@ -417,12 +427,31 @@ func (s *snapshot) seenUserTextFor(sessionID string) map[string]struct{} {
 
 func (s *snapshot) applyResponse(state *threadState, response *responseItemRecord, timestamp time.Time, pricing pricingSnapshot) {
 	s.syncTurn(state, response.TurnID)
+	if response.ItemType == "message" && response.Role != "assistant" {
+		return
+	}
+	switch response.ItemType {
+	case "message", "reasoning", "function_call", "custom_tool_call", "web_search_call", "tool_search_call":
+		s.ensurePending(state, timestamp).appendResponsePart(response, timestamp)
+	case "function_call_output", "custom_tool_call_output", "tool_search_output":
+		if state.pending != nil {
+			state.pending.appendResponsePart(response, timestamp)
+		}
+	}
+	if session := s.sessionMap[state.sessionID]; session != nil {
+		updateSessionTimes(session, timestamp)
+	}
+}
+
+func (req *messageRecord) appendResponsePart(response *responseItemRecord, timestamp time.Time) {
+	if response.origin != nil {
+		req.pieces = append(req.pieces, response.origin)
+	}
 	switch response.ItemType {
 	case "message":
-		if response.Role != "assistant" {
-			return
+		if req.readTitle == nil {
+			req.readTitle = response.readTitle
 		}
-		req := s.ensurePending(state, timestamp)
 		if response.Text != "" && !req.seenAssistant[response.Text] {
 			req.seenAssistant[response.Text] = true
 			req.TextParts = append(req.TextParts, redactAndTruncateMessagePart("text", response.Text))
@@ -432,22 +461,15 @@ func (s *snapshot) applyResponse(state *threadState, response *responseItemRecor
 		if strings.TrimSpace(text) == "" {
 			text = "[Codex reasoning event redacted or encrypted]"
 		}
-		req := s.ensurePending(state, timestamp)
 		if len(req.ReasoningParts) == 0 {
 			part := redactAndTruncateMessagePart("reasoning", text)
 			part.Redacted = true
 			req.ReasoningParts = append(req.ReasoningParts, part)
 		}
 	case "function_call", "custom_tool_call", "web_search_call", "tool_search_call":
-		req := s.ensurePending(state, timestamp)
 		req.addToolCall(response, timestamp)
 	case "function_call_output", "custom_tool_call_output", "tool_search_output":
-		if state.pending != nil {
-			state.pending.applyToolOutput(response, timestamp)
-		}
-	}
-	if session := s.sessionMap[state.sessionID]; session != nil {
-		updateSessionTimes(session, timestamp)
+		req.applyToolOutput(response, timestamp)
 	}
 }
 
@@ -831,6 +853,15 @@ func firstSessionText(session *sessionRecord, accept func(*messageRecord) bool) 
 	for _, msg := range session.Messages {
 		if !accept(msg) {
 			continue
+		}
+		if msg.readTitle != nil {
+			text := strings.TrimSpace(msg.readTitle())
+			if len(text) > 80 {
+				return text[:80] + "..."
+			}
+			if text != "" {
+				return text
+			}
 		}
 		for _, part := range msg.TextParts {
 			text := strings.TrimSpace(part.Text)

@@ -41,6 +41,8 @@ type sessionRecord struct {
 }
 
 type messageRecord struct {
+	pieces         []journalPiece
+	readTitle      func() string
 	Entry          stats.MessageEntry
 	TextParts      []stats.MessagePart
 	ReasoningParts []stats.MessagePart
@@ -201,6 +203,7 @@ func (s *snapshot) newMessage(sessionID string, record parsedRecord, timestamp t
 	project := s.ensureProject(projectID, projectPath)
 	session := s.ensureSession(sessionID, project, projectPath)
 	msg := &messageRecord{
+		readTitle: record.readTitle,
 		Entry: stats.MessageEntry{
 			SourceID:    claudeSourceID,
 			ID:          synthesizeMessageID(sessionID, record.UUID, record.Line),
@@ -212,6 +215,9 @@ func (s *snapshot) newMessage(sessionID string, record parsedRecord, timestamp t
 		},
 		projectID: project.ID,
 		line:      record.Line, sortTime: record.Timestamp, sortPath: record.File.Path,
+	}
+	if role == "user" && record.origin != nil {
+		msg.pieces = append(msg.pieces, journalPiece{line: record.origin})
 	}
 	s.messageMap[msg.Entry.ID] = msg
 	s.ordered = append(s.ordered, msg)
@@ -342,6 +348,12 @@ func mergeRepeatedBillingContribution(previous, current assistantContribution) a
 // appendAssistantContent appends one transcript chunk's text, reasoning and tool
 // uses onto an assistant message row.
 func (s *snapshot) appendAssistantContent(msg *messageRecord, sessionID string, record parsedRecord, timestamp time.Time, pendingTools map[string]pendingToolRef) {
+	if record.origin != nil {
+		msg.pieces = append(msg.pieces, journalPiece{line: record.origin})
+	}
+	if len(msg.TextParts) == 0 {
+		msg.readTitle = record.readTitle
+	}
 	msg.appendTextParts(record.TextParts)
 	msg.appendReasoningParts(record.ReasoningParts)
 	s.addToolUses(msg, sessionID, record, timestamp, pendingTools)
@@ -556,7 +568,11 @@ func firstPromptText(session *sessionRecord, accept func(*messageRecord) bool) s
 		if !accept(msg) || len(msg.TextParts) == 0 {
 			continue
 		}
-		text := strings.TrimSpace(msg.TextParts[0].Text)
+		text := msg.TextParts[0].Text
+		if msg.readTitle != nil {
+			text = msg.readTitle()
+		}
+		text = strings.TrimSpace(text)
 		if text == "" {
 			continue
 		}
@@ -590,6 +606,9 @@ func (s *snapshot) applyToolResult(ref pendingToolRef, result parsedToolResult, 
 	msg := s.messageMap[ref.MessageID]
 	if msg == nil || ref.Index < 0 || ref.Index >= len(msg.ToolParts) {
 		return
+	}
+	if result.origin != nil {
+		msg.pieces = append(msg.pieces, journalPiece{line: result.origin, isResult: true, index: result.originIndex, tool: ref.Index})
 	}
 	tool := &msg.ToolParts[ref.Index]
 	if result.IsError {

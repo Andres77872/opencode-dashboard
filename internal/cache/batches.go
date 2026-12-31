@@ -279,6 +279,6 @@ func (p *preparedBatches) publish(ctx context.Context, tx *sql.Tx, sourceID stri
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM source_units WHERE source_id=? AND payload IS NOT NULL`, sourceID)
+	_, err = tx.ExecContext(ctx, `DELETE FROM source_units WHERE source_id=? AND run_key<>? AND payload IS NOT NULL`, sourceID, journalRun)
 	return err
 }

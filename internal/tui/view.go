@@ -56,8 +56,7 @@ func (m *model) tabsHeight() int {
 	return 4 // bordered tab (3) + spacer row
 }
 
-// bannerLines is the error banner for the tab in front, when it is showing
-// data older than a failed reload. It takes its row from the body.
+// bannerLines reserves a row for a failed reload or a partial overview.
 func (m *model) bannerLines() []string {
 	var err error
 	switch {
@@ -70,10 +69,33 @@ func (m *model) bannerLines() []string {
 		err = m.loadErr
 	}
 	if err == nil {
+		if m.activeTab == tabOverview && len(m.index.Pending) > 0 && m.aggLoaded && len(m.data.AllOverview.Sources) > 0 {
+			text := "Partial totals • " + m.indexLabel()
+			return []string{m.styles.BannerWarn.Width(m.width - 2).MaxHeight(1).Render(truncateWithEllipsis(text, m.width-6))}
+		}
 		return nil
 	}
 	text := "ERROR " + truncateWithEllipsis(oneLine(err.Error()), max(m.width-12, 10))
 	return []string{m.styles.BannerError.Width(m.width - 2).MaxHeight(1).Render(text)}
+}
+
+func (m *model) indexLabel() string {
+	parts := make([]string, 0, len(m.index.Pending))
+	for _, id := range m.index.Pending {
+		label := string(id)
+		if id == m.index.Current && m.index.Total > 0 {
+			label += fmt.Sprintf(" %d/%d", m.index.Done, m.index.Total)
+		}
+		parts = append(parts, label)
+	}
+	return "Indexing " + strings.Join(parts, " · ")
+}
+
+func (m *model) indexingTab() bool {
+	if m.activeTab == tabOverview {
+		return len(m.index.Pending) > 0
+	}
+	return m.activeTab != tabQuotas && m.waitingForIndex()
 }
 
 // bodyHeight is the number of rows left for the body panel.
@@ -102,7 +124,9 @@ func (m *model) renderStatusBar() string {
 	src := s.StatusMeta.Render("src: ") + s.StatusAccent.Render(srcLabel)
 	rng := s.StatusMeta.Render("range: ") + s.StatusAccent.Render(periodLabel(m.period)+pickerCaret(m.width))
 	state := s.StatusAccent.Render("ready")
-	if !m.srcInfo.Available && m.activeTab != tabOverview && m.activeTab != tabQuotas {
+	if m.indexingTab() {
+		state = s.Warn.Render("indexing")
+	} else if !m.srcInfo.Available && m.activeTab != tabOverview && m.activeTab != tabQuotas {
 		state = s.Danger.Render("unavailable")
 	}
 	db := ""
@@ -115,7 +139,9 @@ func (m *model) renderStatusBar() string {
 		auto = fmt.Sprintf("auto %ds", int(autoRefreshInterval.Seconds()))
 	}
 	fresh := "updated " + loadedLabel(m.lastLoaded, m.loaded, m.now())
-	if m.busy() {
+	if m.indexingTab() {
+		fresh = "indexing…"
+	} else if m.busy() {
 		fresh = "refreshing…"
 	}
 	rightFull := s.StatusMeta.Render(auto + " · " + fresh)
@@ -238,6 +264,12 @@ func (m *model) renderBody(bodyHeight int) string {
 // renderActiveTab returns the active tab's rows for a width x height interior.
 func (m *model) renderActiveTab(width, height int) []string {
 	s := m.styles
+	if m.indexingTab() && (m.activeTab != tabOverview || !m.aggLoaded || len(m.data.AllOverview.Sources) == 0) {
+		return []string{
+			s.Accent.Render(truncateWithEllipsis(m.indexLabel(), width)),
+			s.Muted.Render("Usage will appear as each source is ready."),
+		}
+	}
 	switch m.activeTab {
 	case tabOverview:
 		if !m.aggLoaded {

@@ -12,6 +12,7 @@ import (
 )
 
 type transcriptFile struct {
+	Identity    string
 	Path        string
 	ProjectID   string
 	ProjectPath string
@@ -105,6 +106,7 @@ func discoverTranscripts(ctx context.Context, claudeHome string) discoveryResult
 		}
 		projectID := parts[0]
 		files = append(files, transcriptFile{
+			Identity:    source.JournalIdentity(fileInfo),
 			Path:        path,
 			ProjectID:   projectID,
 			ProjectPath: decodeProjectPath(projectID),

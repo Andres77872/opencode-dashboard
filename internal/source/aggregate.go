@@ -80,6 +80,9 @@ type SourceDimensionError struct {
 
 // AggregateOptions controls how AggregateOverview fans out.
 type AggregateOptions struct {
+	// ExcludeSources skips sources whose first index is still being built.
+	// The caller displays their progress separately from usage totals.
+	ExcludeSources   []SourceID
 	IncludeTrend     bool          // also fetch Daily() per source and attach to SourceOverview.Trend
 	TopN             int           // cap for top signals; <=0 -> defaultAggregateTopN
 	PerSourceTimeout time.Duration // per-source fetch bound; <=0 -> defaultPerSourceFetchTimeout
@@ -223,7 +226,7 @@ func AggregateOverview(ctx context.Context, reg *Registry, pq stats.PeriodQuery,
 		perSourceTimeout = defaultPerSourceFetchTimeout
 	}
 
-	srcs := reg.Available(ctx)
+	srcs := reg.availableExcept(ctx, opts.ExcludeSources)
 	if len(srcs) == 0 {
 		return result, nil
 	}

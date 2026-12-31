@@ -12,6 +12,7 @@ import (
 )
 
 type transcriptFile struct {
+	Identity  string
 	Path      string
 	SessionID string
 	ModTime   time.Time
@@ -92,6 +93,7 @@ func discoverTranscripts(ctx context.Context, codexHome string) discoveryResult 
 			return err
 		}
 		files = append(files, transcriptFile{
+			Identity:  source.JournalIdentity(fileInfo),
 			Path:      path,
 			SessionID: rolloutSessionID(name),
 			ModTime:   fileInfo.ModTime().UTC(),

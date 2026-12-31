@@ -2,10 +2,12 @@ package tui
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 
+	"opencode-dashboard/internal/pricingalias"
 	"opencode-dashboard/internal/source"
 	"opencode-dashboard/internal/stats"
 )
@@ -364,6 +366,114 @@ func TestSnapshotDoesNotOverwriteANewerSessionsPage(t *testing.T) {
 	}
 	if m.loading || m.sessionsLoading {
 		t.Errorf("loads did not settle: loading=%v sessionsLoading=%v", m.loading, m.sessionsLoading)
+	}
+}
+
+// OD-3: "n" then "r" before page 2 arrives must not suppress the next
+// automatic refresh, even when the abandoned page arrives last.
+func TestRefreshSupersedesPendingPage(t *testing.T) {
+	m, src, quotas, tick := startedModel(t)
+	press(t, m, "6")
+	_, page := m.Update(key("n"))
+	if page == nil || !m.sessionsLoading {
+		t.Fatal("expected an outstanding page request")
+	}
+	press(t, m, "r")
+	drain(t, m, page)
+	if m.busy() || m.data.Sessions.Page != 2 {
+		t.Fatalf("after manual refresh: busy=%v page=%d", m.busy(), m.data.Sessions.Page)
+	}
+	before := countLoads(src, quotas)
+	deliver(t, m, tick.msg)
+	if after := countLoads(src, quotas); after.sessions != before.sessions+1 || after.quotas != before.quotas+1 {
+		t.Fatalf("automatic refresh skipped: %+v -> %+v", before, after)
+	}
+}
+
+// OD-4: the web preference switched from Codex page 3/3 (101 sessions)
+// to Claude Code (44 sessions at 36 per page). Check the outgoing query.
+func TestDisabledSourceStartsReplacementAtFirstPage(t *testing.T) {
+	ctx := t.Context()
+	settings, err := pricingalias.Open(ctx, filepath.Join(t.TempDir(), "dashboard-settings.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer settings.Close()
+	reg := source.NewRegistry(source.SourceCodex)
+	codex := &fakeSource{id: source.SourceCodex, data: sampleData()}
+	claude := &fakeSource{id: source.SourceClaudeCode, data: sampleData()}
+	codex.data.Sessions.Total, claude.data.Sessions.Total = 101, 44
+	for _, src := range []*fakeSource{codex, claude} {
+		if err := reg.Register(src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.ConfigurePreferences(settings, nil); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(reg, source.SourceCodex, Options{})
+	m.width, m.height = 175, 53
+	drain(t, m, m.Init())
+	press(t, m, "6", "n", "n")
+	if m.data.Sessions.Page != 3 {
+		t.Fatal("expected to be on Codex page 3")
+	}
+	if err := settings.SetSourceEnabled(ctx, source.SourceCodex, false); err != nil {
+		t.Fatal(err)
+	}
+	press(t, m, "r")
+	query := claude.lastSessionQuery.Load()
+	if m.selectedSource != source.SourceClaudeCode || query == nil || query.Page != 1 || m.data.Sessions.Page != 1 {
+		t.Fatalf("replacement source=%s query=%+v page=%d", m.selectedSource, query, m.data.Sessions.Page)
+	}
+}
+
+// OD-2: during the cold scan Claude is published before Codex. Neither the
+// initial resize, an explicit refresh nor the aggregate may scan a pending
+// source. Each published wrapper must become visible without a keypress.
+func TestInitialIndexPublishesEachSourceWithoutRawQueries(t *testing.T) {
+	reg := source.NewRegistry(source.SourceClaudeCode)
+	register := func(id source.SourceID) *fakeSource {
+		t.Helper()
+		src := &fakeSource{id: id, data: sampleData()}
+		if err := reg.Register(src); err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	rawClaude, rawCodex := register(source.SourceClaudeCode), register(source.SourceCodex)
+	progress := IndexProgress{Pending: []source.SourceID{source.SourceClaudeCode, source.SourceCodex}, Current: source.SourceClaudeCode}
+	m := newModel(reg, source.SourceClaudeCode, Options{IndexProgress: func() IndexProgress { return progress }})
+	drain(t, m, m.Init())
+	deliver(t, m, tea.WindowSizeMsg{Width: 175, Height: 53})
+	press(t, m, "r")
+	frame := plain(assertFrameFits(t, m, "both indexing"))
+	assertContains(t, frame, "Indexing", "claude_code", "codex")
+	assertNotContains(t, frame, "0 sources", "sources unavailable", "updated never")
+	press(t, m, "2", "a")
+	assertContains(t, plain(m.render()), "Indexing")
+	claude := register(source.SourceClaudeCode)
+	progress = IndexProgress{Pending: []source.SourceID{source.SourceCodex}, Current: source.SourceCodex}
+	deliver(t, m, clockTickMsg{})
+	if !m.loaded || claude.sessionsCalls.Load() == 0 || len(m.data.AllOverview.Sources) != 1 {
+		t.Fatal("first published source did not load")
+	}
+	press(t, m, "1")
+	assertContains(t, plain(m.render()), "Partial totals", "codex")
+	press(t, m, "2", "S", "j", "enter", "6", "s")
+	assertContains(t, plain(m.render()), "Indexing")
+	codex := register(source.SourceCodex)
+	progress = IndexProgress{}
+	deliver(t, m, clockTickMsg{})
+	if m.busy() || !m.loaded || codex.sessionsCalls.Load() == 0 || len(m.data.AllOverview.Sources) != 2 {
+		t.Fatal("second published source did not load")
+	}
+	press(t, m, "1")
+	assertNotContains(t, plain(m.render()), "Indexing", "Partial totals")
+	for _, src := range []*fakeSource{rawClaude, rawCodex} {
+		if src.dailyCalls.Load() != 0 || src.sessionsCalls.Load() != 0 {
+			t.Errorf("a query reached the raw %s source during indexing", src.id)
+		}
 	}
 }
 

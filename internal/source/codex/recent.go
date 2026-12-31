@@ -28,7 +28,14 @@ func (s *Source) recentSnapshot(ctx context.Context, files []transcriptFile, dis
 		if _, seen := metas[f.Path]; seen {
 			continue
 		}
-		meta, _ := readThreadMeta(ctx, f)
+		key := source.FileUnit([]transcriptFile{f}, transcriptStat).Signature
+		meta, ok := s.headers.Get(key, "", generation)
+		if !ok {
+			meta, ok = readThreadMeta(ctx, f)
+			if ok {
+				s.headers.Put(key, "", generation, meta, 512)
+			}
+		}
 		metas[f.Path] = meta
 		selected = append(selected, f)
 		queue = append(queue, byID[meta.forkedFromID]...)
@@ -52,14 +59,33 @@ func (s *Source) recentSnapshot(ctx context.Context, files []transcriptFile, dis
 		key := unit.Signature
 		part, ok := s.recent.Get(key, pricing.ID, generation)
 		if !ok {
-			records, d, err := s.parseFileRecords(ctx, group, source.SourceDiagnostics{Status: "ok", ScannedFiles: int64(len(group))})
-			if err != nil {
-				return nil, err
+			groupDiag := source.SourceDiagnostics{Status: "ok", ScannedFiles: int64(len(group))}
+			plain := s.opts.Journal != nil
+			for _, file := range group {
+				if isCompressedRollout(file.Path) {
+					plain = false
+					break
+				}
 			}
-			if d.Reason != "" {
-				return nil, nil
+			var wanted map[string]bool
+			if plain {
+				var err error
+				part, wanted, err = s.journalSnapshot(ctx, group, groupDiag, pricing, generation)
+				if err != nil && ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 			}
-			wanted := wantedParentThreadIDs(records)
+			if part == nil {
+				records, d, err := s.parseFileRecords(ctx, group, groupDiag)
+				if err != nil {
+					return nil, err
+				}
+				if d.Reason != "" {
+					return nil, nil
+				}
+				wanted = wantedParentThreadIDs(records)
+				part = normalizeRecords(s.opts.CodexHome, records, pricing, d)
+			}
 			for id := range wanted {
 				// Only dependencies identified by the header are known to be in
 				// the cache key, including when their file is currently absent.
@@ -75,7 +101,6 @@ func (s *Source) recentSnapshot(ctx context.Context, files []transcriptFile, dis
 					return nil, nil
 				}
 			}
-			part = normalizeRecords(s.opts.CodexHome, records, pricing, d)
 			// Replay state is private to normalization. Discard raw user text.
 			part.seenUserText = nil
 			part.seenUsage = nil

@@ -22,10 +22,21 @@ func (s *Source) recentSnapshot(ctx context.Context, files []transcriptFile, dia
 		unit := source.FileUnit(group, transcriptStat)
 		part, ok := s.recent.Get(unit.Signature, pricing.ID, generation)
 		if !ok {
+			groupDiag := source.SourceDiagnostics{Status: "ok", ScannedFiles: int64(len(group))}
 			var err error
-			part, err = s.parsePriced(ctx, group, source.SourceDiagnostics{Status: "ok", ScannedFiles: int64(len(group))}, pricing)
-			if err != nil {
-				return nil, err
+			if s.opts.Journal != nil {
+				part, _ = s.journalSnapshot(ctx, group, groupDiag, pricing, generation)
+			}
+			// If a file changed during a positional lookup, repeat the normal
+			// provider scan. Its diagnostics remain authoritative.
+			if part == nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				part, err = s.parsePriced(ctx, group, groupDiag, pricing)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if part.unshareable {
 				return s.parsePriced(ctx, files, base, pricing)
