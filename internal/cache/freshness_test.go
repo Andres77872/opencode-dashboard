@@ -434,3 +434,29 @@ func TestSessionByIDServesTheConsolidatedSessionWhenTheLiveReadFails(t *testing.
 		t.Fatalf("SessionByID with a cancelled request = %+v, nil; want the error", detail)
 	}
 }
+
+// The live half of a mixed read is [cutoff, end). A shorter explicit query
+// cannot populate a later request whose tail it never asked the source for.
+func TestGapMemoRequiresBothWindowBounds(t *testing.T) {
+	ctx := context.Background()
+	cutoff := time.Now().UTC().Truncate(time.Hour).Add(-6 * time.Hour)
+	src := &syncFakeSource{messages: []stats.MessageEntry{
+		testMessage("final", cutoff.Add(-time.Hour), 1),
+		testMessage("early", cutoff.Add(time.Hour), 2),
+		testMessage("later", cutoff.Add(3*time.Hour), 3),
+	}}
+	store := newTestStore(t)
+	if _, err := store.SyncSourceWithOptions(ctx, src, SyncOptions{Cutoff: cutoff}); err != nil {
+		t.Fatal(err)
+	}
+	cached := WrapSource(store, src)
+	defer cached.Close()
+	pq := stats.PeriodQuery{FromTime: cutoff.Add(-2 * time.Hour), ToTime: cutoff.Add(2 * time.Hour)}
+	for i, want := range []int64{2, 3} {
+		result, err := cached.Overview(ctx, pq)
+		if err != nil || result.Messages != want {
+			t.Fatalf("window %d: %d messages, want %d, error %v", i, result.Messages, want, err)
+		}
+		pq.ToTime = pq.ToTime.Add(2 * time.Hour)
+	}
+}

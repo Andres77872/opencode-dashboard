@@ -34,7 +34,10 @@ type Options struct {
 // Source passively reads Kimi Code's local session state and agent wire logs.
 // It never writes to KIMI_CODE_HOME.
 type Source struct {
-	opts Options
+	fullLoad    source.LoadGate
+	boundedLoad source.LoadGate
+	recent      source.Recent[*snapshot]
+	opts        Options
 
 	mu             sync.Mutex
 	generation     uint64
@@ -290,6 +293,7 @@ func (s *Source) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.generation++
+	s.recent.Clear()
 	s.snapshot = nil
 	s.loadedAt = time.Time{}
 	s.bounded = nil
@@ -349,6 +353,10 @@ func (s *Source) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	}
 	ctx, cancel := s.contextWithTimeout(ctx)
 	defer cancel()
+	if err := s.fullLoad.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.fullLoad.Release()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -415,6 +423,10 @@ func (s *Source) loadBoundedSnapshot(ctx context.Context, from time.Time) (*snap
 	}
 	ctx, cancel := s.contextWithTimeout(ctx)
 	defer cancel()
+	if err := s.boundedLoad.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.boundedLoad.Release()
 	pruneT := from.UTC().Add(-boundedLoadMargin)
 
 	for {
@@ -459,7 +471,16 @@ func (s *Source) loadBoundedSnapshot(ctx context.Context, from time.Time) (*snap
 				selected = append(selected, item)
 			}
 		}
-		snap, err := s.parseSessions(ctx, selected, disc.diagnostics)
+		unit, statErr := s.sessionUnit(selected)
+		pricing := s.loadPricing(ctx).ID
+		snap, hit := s.recent.Get(unit.Signature, pricing, generation)
+		var err error
+		if statErr != nil || !hit {
+			snap, err = s.parseSessions(ctx, selected, disc.diagnostics)
+			if err == nil && statErr == nil && ctx.Err() == nil && snap.diagnostics.Reason == "" {
+				s.recent.Put(unit.Signature, pricing, generation, snap, unit.Bytes)
+			}
+		}
 		s.mu.Lock()
 		if generation != s.generation {
 			s.mu.Unlock()

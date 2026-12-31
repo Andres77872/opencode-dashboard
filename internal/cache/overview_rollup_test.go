@@ -95,6 +95,7 @@ func TestOverviewAndModelRollupsKeepPartialEdgesExact(t *testing.T) {
 	}
 
 	pq := stats.PeriodQuery{FromTime: base.Add(55 * time.Minute), ToTime: base.Add(190 * time.Minute)}
+	assertActivityParity(t, store, string(rollupTestSourceID), pq.FromTime.UnixMilli(), pq.ToTime.UnixMilli())
 	overview, err := store.Overview(ctx, string(rollupTestSourceID), pq)
 	if err != nil {
 		t.Fatalf("Overview() failed: %v", err)

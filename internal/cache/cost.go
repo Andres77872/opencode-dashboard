@@ -111,19 +111,24 @@ func applyCachedCostPolicy(sourceID string, status stats.CostStatus, provenance 
 }
 
 func (s *Store) costSummary(ctx context.Context, sourceID string, startMs, endMs int64) (stats.CostStatus, *stats.CostProvenance) {
-	return s.costSummaryWhere(ctx, sourceID, startMs, endMs, "", nil)
+	status, provenance, err := s.overviewCostSummary(ctx, sourceID, splitOverviewMillis(startMs, endMs))
+	if err != nil {
+		return s.costSummaryWhere(ctx, sourceID, startMs, endMs, "", nil)
+	}
+	return status, provenance
 }
 
 // costSummaryByKey aggregates assistant cost-status counts grouped by keyExpr
 // in a single pass, replacing per-row costSummaryWhere round-trips.
 func (s *Store) costSummaryByKey(ctx context.Context, sourceID, keyExpr string, startMs, endMs int64, extra string, extraArgs []any) (map[string]*costCounts, error) {
+	relation, args := messageActivity.relation(sourceID, startMs, endMs)
 	query := `
-		SELECT ` + keyExpr + `, COALESCE(cost_status, ''), COUNT(*)
-		FROM message_index
-		WHERE source_id = ? AND role = 'assistant' AND time_created_ms >= ? AND time_created_ms < ? ` + extra + `
+		SELECT ` + keyExpr + `, COALESCE(cost_status, ''), SUM(n)
+		FROM ` + relation + `
+		WHERE role = 'assistant' ` + extra + `
 		GROUP BY 1, 2
 	`
-	args := append([]any{sourceID, startMs, endMs}, extraArgs...)
+	args = append(args, extraArgs...)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

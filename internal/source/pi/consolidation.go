@@ -2,6 +2,8 @@ package pi
 
 import (
 	"context"
+	"path/filepath"
+	"time"
 
 	"opencode-dashboard/internal/source"
 	"opencode-dashboard/internal/stats"
@@ -78,4 +80,52 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 		CostStatus:     status,
 		CostProvenance: provenance,
 	}, nil
+}
+
+func piFileStat(f sessionFile) (string, int64, time.Time) {
+	return f.Path + "\x00" + f.RealPath, f.Size, f.ModTime
+}
+
+// A missing ancestor still identifies a common lineage for sibling forks.
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	d := discoverData(ctx, s.opts.PiHome, s.opts.SessionDir)
+	if !d.available {
+		return source.BatchPlan{}, source.UnavailableSourceError{ID: source.SourcePi, Reason: d.diagnostics.Reason}
+	}
+	groups := source.Connected(d.files, func(f sessionFile) []string {
+		ids := []string{canonicalPathKey(f.Path)}
+		if f.RealPath != "" {
+			ids = append(ids, canonicalPathKey(f.RealPath))
+		}
+		if h, ok := readHeaderOnly(f.Path); ok {
+			if h.ID != "" {
+				ids = append(ids, "session:"+h.ID)
+			}
+			if h.ParentSession != "" {
+				ids = append(ids, canonicalPathKey(h.ParentSession))
+				if real, err := filepath.EvalSymlinks(h.ParentSession); err == nil {
+					ids = append(ids, canonicalPathKey(real))
+				}
+			}
+		}
+		return ids
+	})
+	if err := ctx.Err(); err != nil {
+		return source.BatchPlan{}, err
+	}
+	plan := source.FilePlan(groups, piFileStat, func(ctx context.Context, files []sessionFile) (source.ConsolidationData, []string, error) {
+		snap, err := s.parseData(ctx, d.sessionDir, files, d.warnings, d.diagnostics)
+		if err != nil {
+			return source.ConsolidationData{}, nil, err
+		}
+		ids := make([]string, 0, len(snap.sessionMap))
+		for id := range snap.sessionMap {
+			ids = append(ids, id)
+		}
+		data, err := snap.consolidationData(ctx, pq)
+		data.Diagnostics = snap.diagnostics
+		return data, ids, err
+	})
+	plan.Published = func(diag source.SourceDiagnostics) { s.setLastDiagnostics(diag, d.warnings, true) }
+	return plan, nil
 }

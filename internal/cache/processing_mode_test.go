@@ -233,6 +233,10 @@ func insertMessageRows(t *testing.T, store *Store, sourceID string, entries []st
 		rollback(tx)
 		t.Fatalf("insert messages: %v", err)
 	}
+	if err := rebuildOverviewHourly(context.Background(), tx, sourceID); err != nil {
+		rollback(tx)
+		t.Fatal(err)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}

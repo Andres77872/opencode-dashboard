@@ -47,7 +47,10 @@ type Options struct {
 // Source passively reads local Claude Code JSONL transcripts. It never writes to
 // the Claude home and keeps only a short process-local snapshot cache.
 type Source struct {
-	opts Options
+	fullLoad    source.LoadGate
+	boundedLoad source.LoadGate
+	recent      source.Recent[*snapshot]
+	opts        Options
 
 	mu             sync.Mutex
 	snapshot       *snapshot
@@ -347,6 +350,7 @@ func (s *Source) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.generation++
+	s.recent.Clear()
 	s.snapshot = nil
 	s.loadedAt = time.Time{}
 	s.bounded = nil
@@ -403,6 +407,10 @@ func (s *Source) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	}
 	ctx, cancel := s.contextWithTimeout(ctx)
 	defer cancel()
+	if err := s.fullLoad.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.fullLoad.Release()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -463,7 +471,10 @@ func (s *Source) loadSnapshot(ctx context.Context) (*snapshot, error) {
 }
 
 func (s *Source) parseFiles(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics) (*snapshot, error) {
-	pricing := s.loadPricing(ctx)
+	return s.parsePriced(ctx, files, diag, s.loadPricing(ctx))
+}
+
+func (s *Source) parsePriced(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics, pricing pricingSnapshot) (*snapshot, error) {
 	records := make([]parsedRecord, 0)
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -485,7 +496,15 @@ func (s *Source) parseFiles(ctx context.Context, files []transcriptFile, diag so
 		diag.UnsupportedEvents += parseDiag.UnsupportedEvents
 		records = append(records, parsed...)
 	}
-	return normalizeRecords(s.opts.ClaudeHome, records, pricing, diag), nil
+	snap := normalizeRecords(s.opts.ClaudeHome, records, pricing, diag)
+	snap.unshareable = diag.Reason != ""
+	for i := range records {
+		if recordSessionID(records[i]) != records[i].File.SessionID {
+			snap.unshareable = true
+			break
+		}
+	}
+	return snap, nil
 }
 
 // snapshotFor picks the snapshot for a query: a bounded (mtime-pruned) load
@@ -509,6 +528,10 @@ func (s *Source) loadBoundedSnapshot(ctx context.Context, from time.Time) (*snap
 	}
 	ctx, cancel := s.contextWithTimeout(ctx)
 	defer cancel()
+	if err := s.boundedLoad.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.boundedLoad.Release()
 	pruneT := from.UTC().Add(-boundedLoadMargin)
 
 	for {
@@ -553,7 +576,7 @@ func (s *Source) loadBoundedSnapshot(ctx context.Context, from time.Time) (*snap
 				files = append(files, file)
 			}
 		}
-		snap, err := s.parseFiles(ctx, files, disc.diagnostics)
+		snap, err := s.recentSnapshot(ctx, files, disc.diagnostics, generation)
 		if err != nil {
 			s.mu.Lock()
 			stale := s.generation != generation

@@ -63,7 +63,7 @@ func TestOpenFreshDatabaseStampsSchemaVersion(t *testing.T) {
 		"source_state", "projects", "sessions", "message_index", "tool_index",
 		"hourly_usage", "overview_hourly",
 		"overview_hourly_sessions", "overview_hourly_cost",
-		"hourly_model_sessions", "hourly_model_cost",
+		"hourly_model_sessions", "hourly_model_cost", "hourly_activity", "hourly_tools", "source_units", "cost_provenance",
 	} {
 		if !tableExists(t, store.db, live) {
 			t.Errorf("live table %s missing in a fresh database", live)
@@ -417,8 +417,8 @@ func TestOutdatedDataVersionRowsAreReset(t *testing.T) {
 // in schema.go AND update recordedSchemaVersion + recordedSchemaDigest below
 // in the same commit (the failure message prints the new digest).
 func TestSchemaSQLChangesRequireVersionBump(t *testing.T) {
-	const recordedSchemaVersion = 9
-	const recordedSchemaDigest = "a68bcc1910b99f6db518e200ff5b0dd9c5a858aff4127f78ff5cbe733ab79c8a"
+	const recordedSchemaVersion = 10
+	const recordedSchemaDigest = "1c34a8f0136d1276e93d59ac276d2bbcb3a46db3c95fbbdb05529b1305b31f53"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(schemaSQL)))
 	if schemaVersion != recordedSchemaVersion || digest != recordedSchemaDigest {
 		t.Fatalf("schemaSQL/schemaVersion drifted from the recorded pair.\n"+

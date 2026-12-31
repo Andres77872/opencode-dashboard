@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -37,20 +38,7 @@ func (s *Source) ConsolidationData(ctx context.Context, pq stats.PeriodQuery) (s
 	}
 	defer tx.Rollback()
 
-	v2 := s.store.Version() == store.SchemaV2
-	query := consolidationMessagesV1Query
-	if v2 {
-		query = consolidationMessagesV2Query
-	}
-	data, messageIndexes, err := consolidationMessages(ctx, tx, query, v2, window.StartMs, window.EndMs)
-	if err != nil {
-		return source.ConsolidationData{}, err
-	}
-	if v2 {
-		err = consolidationToolsV2(ctx, tx, window.StartMs, window.EndMs, data.Messages, messageIndexes)
-	} else {
-		err = consolidationParts(ctx, tx, window.StartMs, window.EndMs, data.Messages, messageIndexes)
-	}
+	data, err := readConsolidation(ctx, tx, s.store.Version() == store.SchemaV2, window.StartMs, window.EndMs)
 	if err != nil {
 		return source.ConsolidationData{}, err
 	}
@@ -58,6 +46,91 @@ func (s *Source) ConsolidationData(ctx context.Context, pq stats.PeriodQuery) (s
 		return source.ConsolidationData{}, err
 	}
 
+	return data, nil
+}
+
+// ConsolidationPlan pins one database snapshot for all time ranges. Keep
+// equal timestamps together and use message time for both messages and
+// tools. Never resume against a changed database or WAL.
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	if s == nil || s.store == nil || !s.store.IsValidSchema() {
+		return source.BatchPlan{}, store.ErrInvalidSchema
+	}
+	window, err := stats.ComputePeriodWindowFromQuery(ctx, s.store, pq)
+	if err != nil {
+		return source.BatchPlan{}, err
+	}
+	unit, err := source.PathUnit([]string{s.path, s.path + "-wal"})
+	if err != nil {
+		return source.BatchPlan{}, err
+	}
+	tx, err := s.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return source.BatchPlan{}, err
+	}
+	v2 := s.store.Version() == store.SchemaV2
+	table := stats.V1MessagesSQL
+	if v2 {
+		table = stats.V2MessagesSQL
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT time_created, COUNT(*) FROM `+table+`
+ WHERE time_created>=? AND time_created<? GROUP BY time_created ORDER BY time_created`, window.StartMs, window.EndMs)
+	if err != nil {
+		tx.Rollback()
+		return source.BatchPlan{}, err
+	}
+	defer rows.Close()
+	starts := []int64{window.StartMs}
+	const batchMessages = 8192
+	var count int
+	for rows.Next() {
+		var ms int64
+		var n int
+		if err := rows.Scan(&ms, &n); err != nil {
+			tx.Rollback()
+			return source.BatchPlan{}, err
+		}
+		if count >= batchMessages {
+			starts = append(starts, ms)
+			count = 0
+		}
+		count += n
+	}
+	if err := rows.Err(); err != nil {
+		tx.Rollback()
+		return source.BatchPlan{}, err
+	}
+	starts = append(starts, window.EndMs)
+	plan := source.BatchPlan{Close: func() { _ = tx.Rollback() }}
+	for i := 0; i < len(starts)-1; i++ {
+		plan.Units = append(plan.Units, source.BatchUnit{Key: fmt.Sprintf("%s/%d/%d", unit.Key, starts[i], starts[i+1]), Signature: unit.Signature, Bytes: batchMessages * 2048})
+	}
+	plan.Load = func(ctx context.Context, units []int) (source.ConsolidationData, []string, error) {
+		data, err := readConsolidation(ctx, tx, v2, starts[units[0]], starts[units[len(units)-1]+1])
+		// Sessions spanning ranges are re-aggregated from the published rows.
+		return data, nil, err
+	}
+	return plan, nil
+}
+
+func readConsolidation(ctx context.Context, tx *sql.Tx, v2 bool, start, end int64) (source.ConsolidationData, error) {
+
+	query := consolidationMessagesV1Query
+	if v2 {
+		query = consolidationMessagesV2Query
+	}
+	data, messageIndexes, err := consolidationMessages(ctx, tx, query, v2, start, end)
+	if err != nil {
+		return source.ConsolidationData{}, err
+	}
+	if v2 {
+		err = consolidationToolsV2(ctx, tx, start, end, data.Messages, messageIndexes)
+	} else {
+		err = consolidationParts(ctx, tx, start, end, data.Messages, messageIndexes)
+	}
+	if err != nil {
+		return source.ConsolidationData{}, err
+	}
 	data.CostStatus = stats.CostReported
 	data.CostProvenance = reportedCost()
 	return data, nil

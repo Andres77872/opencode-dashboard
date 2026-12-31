@@ -902,6 +902,9 @@ func nonEmpty(value, fallback string) string {
 }
 
 func stableRecordDedupeKey(record codexRecord, fileSessionID string) string {
+	if record.semantic != "" {
+		return fileSessionID + "\x00" + record.semantic
+	}
 	fingerprint := recordSemanticFingerprint(record, fileSessionID)
 	sum := sha256.Sum256([]byte(fingerprint))
 	return fmt.Sprintf("%x", sum[:])

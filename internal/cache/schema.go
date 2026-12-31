@@ -27,7 +27,10 @@ import (
 // v8 persists unavailable-usage reasons and extends the hourly usage tables
 // with their fixed reason partition. Older caches rebuild so the new totals
 // can never silently treat unattributed missing usage as known zeroes.
-const schemaVersion = 9
+//
+// v10 adds resumable metadata batches, activity and tool rollups, and
+// interns the complete message cost provenance independently of pricing.
+const schemaVersion = 10
 
 // schemaSQL is the complete current schema, applied in one transaction to a
 // fresh (or just-rebuilt) database. It must always describe the exact shape
@@ -76,6 +79,49 @@ CREATE TABLE IF NOT EXISTS sessions (
 	PRIMARY KEY (source_id, session_id)
 );
 
+CREATE TABLE IF NOT EXISTS cost_provenance (
+	id INTEGER PRIMARY KEY,
+	value TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS source_units (
+	source_id TEXT NOT NULL,
+	run_key TEXT NOT NULL,
+	unit_key TEXT NOT NULL,
+	signature TEXT NOT NULL,
+	identities BLOB NOT NULL,
+	payload BLOB,
+	PRIMARY KEY (source_id, unit_key)
+);
+
+CREATE TABLE IF NOT EXISTS hourly_activity (
+	source_id TEXT NOT NULL,
+	bucket_start_ms INTEGER NOT NULL,
+	session_id TEXT NOT NULL,
+	project_id TEXT,
+	role TEXT NOT NULL,
+	processing_mode TEXT,
+	cost_status TEXT,
+	n INTEGER NOT NULL,
+	cost REAL NOT NULL,
+	input_tokens INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	reasoning_tokens INTEGER NOT NULL,
+	cache_read_tokens INTEGER NOT NULL,
+	cache_write_tokens INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hourly_activity ON hourly_activity(source_id, bucket_start_ms);
+
+CREATE TABLE IF NOT EXISTS hourly_tools (
+	source_id TEXT NOT NULL,
+	bucket_start_ms INTEGER NOT NULL,
+	session_id TEXT NOT NULL,
+	tool_name TEXT NOT NULL,
+	status TEXT,
+	n INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hourly_tools ON hourly_tools(source_id, bucket_start_ms);
+
 CREATE TABLE IF NOT EXISTS message_index (
 	source_id TEXT NOT NULL,
 	message_id TEXT NOT NULL,
@@ -96,7 +142,7 @@ CREATE TABLE IF NOT EXISTS message_index (
 	folded_tool_calls INTEGER NOT NULL DEFAULT 0,
 	folded_token_updates INTEGER NOT NULL DEFAULT 0,
 	cost_status TEXT,
-	cost_provenance_json TEXT,
+	provenance_id INTEGER,
 	project_id TEXT,
 	service_tier TEXT,
 	processing_mode TEXT,

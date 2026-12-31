@@ -90,3 +90,42 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 		CostProvenance: provenance,
 	}, nil
 }
+
+func usageUnit(chats []chatFile, usage []usageFile, record string) (source.BatchUnit, error) {
+	var paths []string
+	for _, chat := range chats {
+		paths = append(paths, chat.Path)
+	}
+	for _, log := range usage {
+		paths = append(paths, log.Path)
+	}
+	if record != "" {
+		paths = append(paths, record)
+	}
+	return source.PathUnit(paths)
+}
+
+// Usage records and monthly telemetry may attribute calls across chats.
+// Preserve the entire correlation unit until it can be partitioned safely.
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	d := discoverData(ctx, s.opts.QwenHome)
+	if !d.available {
+		return source.BatchPlan{}, source.UnavailableSourceError{ID: source.SourceQwenCode, Reason: d.diagnostics.Reason}
+	}
+	unit, err := usageUnit(d.chats, d.usageFiles, d.usageRecordPath)
+	if err != nil {
+		return source.BatchPlan{}, err
+	}
+	plan := source.BatchPlan{Units: []source.BatchUnit{unit}}
+	plan.Load = func(ctx context.Context, units []int) (source.ConsolidationData, []string, error) {
+		snap, err := s.parseData(ctx, d.chats, d.usageFiles, d.usageRecordPath, d.diagnostics)
+		if err != nil {
+			return source.ConsolidationData{}, nil, err
+		}
+		data, err := snap.consolidationData(ctx, pq)
+		data.Diagnostics = snap.diagnostics
+		return data, nil, err
+	}
+	plan.Published = func(diag source.SourceDiagnostics) { s.setLastDiagnostics(diag, true) }
+	return plan, nil
+}

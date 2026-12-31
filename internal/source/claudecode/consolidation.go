@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"time"
 
 	"opencode-dashboard/internal/source"
 	"opencode-dashboard/internal/stats"
@@ -89,4 +90,57 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 		CostStatus:     status,
 		CostProvenance: provenance,
 	}, nil
+}
+
+func transcriptStat(file transcriptFile) (string, int64, time.Time) {
+	return file.Path, file.Size, file.ModTime
+}
+
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	disc := discoverTranscripts(ctx, s.opts.ClaudeHome)
+	if !disc.available {
+		return source.BatchPlan{}, source.UnavailableSourceError{ID: source.SourceClaudeCode, Reason: disc.diagnostics.Reason}
+	}
+	pricing := s.loadPricing(ctx)
+	order := make(map[string]int, len(disc.files))
+	for i, file := range disc.files {
+		order[file.Path] = i
+	}
+	groups := source.Connected(disc.files, func(file transcriptFile) []string { return []string{file.SessionID} })
+	plan := source.FilePlan(groups, transcriptStat, func(ctx context.Context, files []transcriptFile) (source.ConsolidationData, []string, error) {
+		diag := disc.diagnostics
+		var records []parsedRecord
+		seen := make(map[string]bool)
+		for _, file := range files {
+			parsed, d, err := readTranscript(ctx, file, true)
+			if err != nil {
+				return source.ConsolidationData{}, nil, err
+			}
+			diag.MalformedLines += d.MalformedLines
+			diag.UnsupportedEvents += d.UnsupportedEvents
+			for i := range parsed {
+				seen[recordSessionID(parsed[i])] = true
+			}
+			records = append(records, parsed...)
+		}
+		ids := make([]string, 0, len(seen))
+		for id := range seen {
+			ids = append(ids, id)
+		}
+		snap := normalizeRecords(s.opts.ClaudeHome, records, pricing, diag)
+		data, err := snap.consolidationData(ctx, pq)
+		data.Diagnostics = snap.diagnostics
+		if err != nil {
+			return data, nil, err
+		}
+		data.ProjectNames = make(map[string]source.ProjectName)
+		for _, m := range snap.ordered {
+			if _, ok := data.ProjectNames[m.projectID]; !ok {
+				data.ProjectNames[m.projectID] = source.ProjectName{Name: snap.projectMap[m.projectID].Name, At: m.sortTime, File: order[m.sortPath], Line: m.line}
+			}
+		}
+		return data, ids, nil
+	})
+	plan.Published = func(diag source.SourceDiagnostics) { s.setLastDiagnostics(diag, true) }
+	return plan, nil
 }

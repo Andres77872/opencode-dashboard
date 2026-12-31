@@ -43,7 +43,10 @@ type Options struct {
 }
 
 type Source struct {
-	opts Options
+	fullLoad    source.LoadGate
+	boundedLoad source.LoadGate
+	recent      source.Recent[*snapshot]
+	opts        Options
 
 	mu             sync.Mutex
 	generation     uint64
@@ -300,6 +303,7 @@ func (s *Source) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.generation++
+	s.recent.Clear()
 	s.snapshot = nil
 	s.loadedAt = time.Time{}
 	s.bounded = nil
@@ -353,6 +357,10 @@ func (s *Source) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	}
 	ctx, cancel := s.contextWithTimeout(ctx)
 	defer cancel()
+	if err := s.fullLoad.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.fullLoad.Release()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -423,12 +431,16 @@ func (s *Source) parseFiles(ctx context.Context, files []transcriptFile, diag so
 }
 
 func (s *Source) parseFileRecords(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics) ([]codexRecord, source.SourceDiagnostics, error) {
+	return readRecords(ctx, files, diag, false)
+}
+
+func readRecords(ctx context.Context, files []transcriptFile, diag source.SourceDiagnostics, metadata bool) ([]codexRecord, source.SourceDiagnostics, error) {
 	records := make([]codexRecord, 0)
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, diag, err
 		}
-		parsed, parseDiag, err := parseTranscriptFile(ctx, file)
+		parsed, parseDiag, err := readTranscript(ctx, file, metadata)
 		if err != nil {
 			if os.IsNotExist(err) {
 				diag.Reason = appendReason(diag.Reason, "some Codex transcript files disappeared during scan")
@@ -494,9 +506,12 @@ func (s *Source) loadBoundedSnapshot(ctx context.Context, from time.Time) (*snap
 	}
 	ctx, cancel := s.contextWithTimeout(ctx)
 	defer cancel()
+	if err := s.boundedLoad.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.boundedLoad.Release()
 	pruneT := from.UTC().Add(-boundedLoadMargin)
 
-loadAttempts:
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -541,7 +556,10 @@ loadAttempts:
 				included[file.Path] = true
 			}
 		}
-		records, diag, err := s.parseFileRecords(ctx, files, disc.diagnostics)
+		snap, err := s.recentSnapshot(ctx, files, disc, generation)
+		if err == nil && snap == nil {
+			snap, err = s.resolveParents(ctx, files, included, disc)
+		}
 		if err != nil {
 			s.mu.Lock()
 			stale := s.generation != generation
@@ -551,44 +569,6 @@ loadAttempts:
 			}
 			return nil, err
 		}
-		// Forked/resumed threads replay their parent thread's whole token ladder
-		// with fresh timestamps. If the (possibly long-inactive, mtime-pruned)
-		// parent transcript is missing from the parse set, that replay would be
-		// indistinguishable from new usage inside the window. Pull parent files
-		// back in by their filename thread id, transitively for chained forks.
-		byFilenameID := make(map[string][]transcriptFile, len(disc.files))
-		for _, file := range disc.files {
-			if file.SessionID != "" {
-				byFilenameID[file.SessionID] = append(byFilenameID[file.SessionID], file)
-			}
-		}
-		for {
-			added := make([]transcriptFile, 0)
-			for id := range wantedParentThreadIDs(records) {
-				for _, file := range byFilenameID[id] {
-					if !included[file.Path] {
-						included[file.Path] = true
-						added = append(added, file)
-					}
-				}
-			}
-			if len(added) == 0 {
-				break
-			}
-			parentRecords, nextDiag, parseErr := s.parseFileRecords(ctx, added, diag)
-			if parseErr != nil {
-				s.mu.Lock()
-				stale := s.generation != generation
-				s.mu.Unlock()
-				if stale {
-					continue loadAttempts
-				}
-				return nil, parseErr
-			}
-			diag = nextDiag
-			records = append(records, parentRecords...)
-		}
-		snap := normalizeRecords(s.opts.CodexHome, records, s.loadPricing(ctx), diag)
 		if s.afterSnapshotParsed != nil {
 			s.afterSnapshotParsed()
 		}
@@ -801,4 +781,46 @@ func (s *Source) contextWithTimeout(ctx context.Context) (context.Context, conte
 func (s *Source) pricingSnapshotID(ctx context.Context) string {
 	pricing := s.loadPricing(ctx)
 	return pricing.ID
+}
+
+// resolveParents is the conservative path for rollouts whose head is not a
+// complete description of the dependencies found while parsing.
+func (s *Source) resolveParents(ctx context.Context, files []transcriptFile, included map[string]bool, disc discoveryResult) (*snapshot, error) {
+	records, diag, err := s.parseFileRecords(ctx, files, disc.diagnostics)
+	if err != nil {
+		return nil, err
+	}
+	// Forked/resumed threads replay their parent thread's whole token ladder
+	// with fresh timestamps. If the (possibly long-inactive, mtime-pruned)
+	// parent transcript is missing from the parse set, that replay would be
+	// indistinguishable from new usage inside the window. Pull parent files
+	// back in by their filename thread id, transitively for chained forks.
+	byFilenameID := make(map[string][]transcriptFile, len(disc.files))
+	for _, file := range disc.files {
+		if file.SessionID != "" {
+			byFilenameID[file.SessionID] = append(byFilenameID[file.SessionID], file)
+		}
+	}
+	for {
+		added := make([]transcriptFile, 0)
+		for id := range wantedParentThreadIDs(records) {
+			for _, file := range byFilenameID[id] {
+				if !included[file.Path] {
+					included[file.Path] = true
+					added = append(added, file)
+				}
+			}
+		}
+		if len(added) == 0 {
+			break
+		}
+		parentRecords, nextDiag, parseErr := s.parseFileRecords(ctx, added, diag)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		diag = nextDiag
+		records = append(records, parentRecords...)
+	}
+	snap := normalizeRecords(s.opts.CodexHome, records, s.loadPricing(ctx), diag)
+	return snap, nil
 }

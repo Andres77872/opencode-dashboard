@@ -2,6 +2,7 @@ package kimicode
 
 import (
 	"context"
+	"path/filepath"
 
 	"opencode-dashboard/internal/source"
 	"opencode-dashboard/internal/stats"
@@ -89,4 +90,58 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 		CostStatus:     status,
 		CostProvenance: provenance,
 	}, nil
+}
+
+func (s *Source) sessionUnit(files []sessionFiles) (source.BatchUnit, error) {
+	paths := []string{filepath.Join(s.opts.KimiHome, "session_index.jsonl"), filepath.Join(s.opts.KimiHome, "sessions", "session_index.jsonl")}
+	for _, f := range files {
+		for _, path := range []string{f.StatePath, f.LegacyStatePath, f.IndexPath} {
+			if path != "" {
+				paths = append(paths, path)
+			}
+		}
+		for _, a := range f.Agents {
+			paths = append(paths, a.Path)
+		}
+		if f.RootWire != nil {
+			paths = append(paths, f.RootWire.Path)
+		}
+	}
+	return source.PathUnit(paths)
+}
+
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	d := discoverSessions(ctx, s.opts.KimiHome)
+	if !d.available {
+		return source.BatchPlan{}, source.UnavailableSourceError{ID: source.SourceKimiCode, Reason: d.diagnostics.Reason}
+	}
+	groups := source.Connected(d.sessions, func(f sessionFiles) []string { return []string{f.ID} })
+	var plan source.BatchPlan
+	for _, g := range groups {
+		unit, err := s.sessionUnit(g)
+		if err != nil {
+			return source.BatchPlan{}, err
+		}
+		plan.Units = append(plan.Units, unit)
+	}
+	plan.Load = func(ctx context.Context, units []int) (source.ConsolidationData, []string, error) {
+		var files []sessionFiles
+		for _, i := range units {
+			files = append(files, groups[i]...)
+		}
+		diag := d.diagnostics
+		if units[0] != 0 {
+			diag.MalformedLines = 0
+			diag.UnsupportedEvents = 0
+		}
+		snap, err := s.parseSessions(ctx, files, diag)
+		if err != nil {
+			return source.ConsolidationData{}, nil, err
+		}
+		data, err := snap.consolidationData(ctx, pq)
+		data.Diagnostics = snap.diagnostics
+		return data, nil, err
+	}
+	plan.Published = func(diag source.SourceDiagnostics) { s.setLastDiagnostics(diag, true) }
+	return plan, nil
 }

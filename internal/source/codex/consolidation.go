@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"time"
 
 	"opencode-dashboard/internal/source"
 	"opencode-dashboard/internal/stats"
@@ -89,4 +90,39 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 		CostStatus:     status,
 		CostProvenance: provenance,
 	}, nil
+}
+
+func transcriptStat(file transcriptFile) (string, int64, time.Time) {
+	return file.Path, file.Size, file.ModTime
+}
+
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	disc := discoverTranscripts(ctx, s.opts.CodexHome)
+	if !disc.available {
+		return source.BatchPlan{}, source.UnavailableSourceError{ID: source.SourceCodex, Reason: disc.diagnostics.Reason}
+	}
+	pricing := s.loadPricing(ctx)
+	groups := source.Connected(disc.files, func(file transcriptFile) []string {
+		meta, _ := readThreadMeta(ctx, file)
+		return []string{file.SessionID, meta.threadID, meta.sessionID, meta.forkedFromID, meta.parentID}
+	})
+	if err := ctx.Err(); err != nil {
+		return source.BatchPlan{}, err
+	}
+	plan := source.FilePlan(groups, transcriptStat, func(ctx context.Context, files []transcriptFile) (source.ConsolidationData, []string, error) {
+		records, diag, err := readRecords(ctx, files, disc.diagnostics, true)
+		if err != nil {
+			return source.ConsolidationData{}, nil, err
+		}
+		snap := normalizeRecords(s.opts.CodexHome, records, pricing, diag)
+		ids := make([]string, 0, len(snap.sessionMap))
+		for id := range snap.sessionMap {
+			ids = append(ids, id)
+		}
+		data, err := snap.consolidationData(ctx, pq)
+		data.Diagnostics = snap.diagnostics
+		return data, ids, err
+	})
+	plan.Published = func(diag source.SourceDiagnostics) { s.setLastDiagnostics(diag, true) }
+	return plan, nil
 }

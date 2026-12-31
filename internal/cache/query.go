@@ -180,24 +180,25 @@ func (s *Store) DailyDimension(ctx context.Context, sourceID, dimension string, 
 }
 
 func (s *Store) dailyMessageDimension(ctx context.Context, sourceID, dimension, expr, period string, gran stats.Granularity, startMs, endMs int64) (stats.DailyDimensionStats, error) {
+	relation, args := messageActivity.relation(sourceID, startMs, endMs)
 	query := fmt.Sprintf(`
 		SELECT
 			%s AS day,
 			%s AS dim,
 			COUNT(DISTINCT session_id),
-			COUNT(*),
+			SUM(n),
 			COALESCE(SUM(cost), 0),
 			COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
 			COALESCE(SUM(reasoning_tokens), 0),
 			COALESCE(SUM(cache_read_tokens), 0),
 			COALESCE(SUM(cache_write_tokens), 0)
-		FROM message_index
-		WHERE source_id = ? AND role = 'assistant' AND time_created_ms >= ? AND time_created_ms < ? AND %s != ''
+		FROM `+relation+`
+		WHERE role = 'assistant' AND %s != ''
 		GROUP BY day, dim
-		ORDER BY day ASC, COUNT(*) DESC
+		ORDER BY day ASC, SUM(n) DESC
 	`, stats.TrendBucketSQL("time_created_ms", gran), expr, expr)
-	rows, err := s.db.QueryContext(ctx, query, sourceID, startMs, endMs)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return stats.DailyDimensionStats{}, err
 	}
@@ -221,17 +222,18 @@ func (s *Store) dailyMessageDimension(ctx context.Context, sourceID, dimension, 
 // dimension) is essential for requested processing modes: a zero cost with a
 // missing catalog entry is unknown, not a real $0.00 estimate.
 func (s *Store) attachDimensionCostSummaries(ctx context.Context, sourceID, expr string, gran stats.Granularity, startMs, endMs int64, days []stats.DimensionDayStats) error {
+	relation, args := messageActivity.relation(sourceID, startMs, endMs)
 	query := fmt.Sprintf(`
 		SELECT
 			%s AS day,
 			%s AS dim,
 			COALESCE(cost_status, ''),
-			COUNT(*)
-		FROM message_index
-		WHERE source_id = ? AND role = 'assistant' AND time_created_ms >= ? AND time_created_ms < ? AND %s != ''
+			SUM(n)
+		FROM `+relation+`
+		WHERE role = 'assistant' AND %s != ''
 		GROUP BY day, dim, COALESCE(cost_status, '')
 	`, stats.TrendBucketSQL("time_created_ms", gran), expr, expr)
-	rows, err := s.db.QueryContext(ctx, query, sourceID, startMs, endMs)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -265,20 +267,20 @@ func (s *Store) attachDimensionCostSummaries(ctx context.Context, sourceID, expr
 }
 
 func (s *Store) dailyToolDimension(ctx context.Context, sourceID, dimension, period string, gran stats.Granularity, startMs, endMs int64) (stats.DailyDimensionStats, error) {
+	relation, args := toolActivity.relation(sourceID, startMs, endMs)
 	query := fmt.Sprintf(`
 		SELECT
 			%s AS day,
 			tool_name,
 			COUNT(DISTINCT session_id),
-			COUNT(*),
+			SUM(n),
 			0.0,
 			0, 0, 0, 0, 0
-		FROM tool_index
-		WHERE source_id = ? AND time_created_ms >= ? AND time_created_ms < ?
+		FROM `+relation+`
 		GROUP BY day, tool_name
-		ORDER BY day ASC, COUNT(*) DESC
+		ORDER BY day ASC, SUM(n) DESC
 	`, stats.TrendBucketSQL("time_created_ms", gran))
-	rows, err := s.db.QueryContext(ctx, query, sourceID, startMs, endMs)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return stats.DailyDimensionStats{}, err
 	}
@@ -331,18 +333,18 @@ func (s *Store) Tools(ctx context.Context, sourceID string, pq stats.PeriodQuery
 		return stats.ToolStats{}, err
 	}
 	startMs, endMs := w.ms()
+	relation, args := toolActivity.relation(sourceID, startMs, endMs)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT
 			tool_name,
-			COUNT(*),
-			SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END),
-			SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END),
+			SUM(n),
+			SUM(CASE WHEN status = 'completed' THEN n ELSE 0 END),
+			SUM(CASE WHEN status = 'error' THEN n ELSE 0 END),
 			COUNT(DISTINCT session_id)
-		FROM tool_index
-		WHERE source_id = ? AND time_created_ms >= ? AND time_created_ms < ?
+		FROM `+relation+`
 		GROUP BY tool_name
-		ORDER BY COUNT(*) DESC, tool_name ASC
-	`, sourceID, startMs, endMs)
+		ORDER BY SUM(n) DESC, tool_name ASC
+	`, args...)
 	if err != nil {
 		return stats.ToolStats{}, err
 	}
@@ -365,24 +367,24 @@ func (s *Store) Projects(ctx context.Context, sourceID string, pq stats.PeriodQu
 		return stats.ProjectStats{}, err
 	}
 	startMs, endMs := w.ms()
+	relation, args := messageActivity.relation(sourceID, startMs, endMs)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT
 			COALESCE(m.project_id, ''),
 			COALESCE(MAX(p.project_name), ''),
 			COUNT(DISTINCT m.session_id),
-			COUNT(*),
+			SUM(n),
 			COALESCE(SUM(m.cost), 0),
 			COALESCE(SUM(m.input_tokens), 0),
 			COALESCE(SUM(m.output_tokens), 0),
 			COALESCE(SUM(m.reasoning_tokens), 0),
 			COALESCE(SUM(m.cache_read_tokens), 0),
 			COALESCE(SUM(m.cache_write_tokens), 0)
-		FROM message_index m
+		FROM `+relation+` m
 		LEFT JOIN projects p ON p.source_id = m.source_id AND p.project_id = m.project_id
-		WHERE m.source_id = ? AND m.time_created_ms >= ? AND m.time_created_ms < ?
 		GROUP BY m.project_id
 		ORDER BY COALESCE(SUM(m.cost), 0) DESC
-	`, sourceID, startMs, endMs)
+	`, args...)
 	if err != nil {
 		return stats.ProjectStats{}, err
 	}
@@ -564,7 +566,7 @@ func (s *Store) Messages(ctx context.Context, sourceID string, pq stats.PeriodQu
 			input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
 			COALESCE(model_id, ''), COALESCE(provider_id, ''),
 			COALESCE(service_tier, ''), COALESCE(processing_mode, ''), COALESCE(agent, ''), is_subagent,
-			folded_assistant_calls, folded_tool_calls, folded_token_updates, COALESCE(cost_status, ''), cost_provenance_json,
+			folded_assistant_calls, folded_tool_calls, folded_token_updates, COALESCE(cost_status, ''), (SELECT value FROM cost_provenance WHERE id = provenance_id),
 			COALESCE(request_trace, ''), COALESCE(usage_status, ''), COALESCE(usage_unavailable_reason, '')
 		FROM message_index
 		WHERE source_id = ? AND time_created_ms >= ? AND time_created_ms < ?`+msgWhere+`
@@ -624,7 +626,7 @@ func (s *Store) SessionByID(ctx context.Context, sourceID, id string) (*stats.Se
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT message_id, role, time_created_ms, cost, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, COALESCE(model_id, ''), COALESCE(provider_id, ''), COALESCE(service_tier, ''), COALESCE(processing_mode, ''), COALESCE(agent, ''), is_subagent, COALESCE(cost_status, ''), cost_provenance_json, COALESCE(request_trace, ''), COALESCE(usage_status, ''), COALESCE(usage_unavailable_reason, '')
+		SELECT message_id, role, time_created_ms, cost, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, COALESCE(model_id, ''), COALESCE(provider_id, ''), COALESCE(service_tier, ''), COALESCE(processing_mode, ''), COALESCE(agent, ''), is_subagent, COALESCE(cost_status, ''), (SELECT value FROM cost_provenance WHERE id = provenance_id), COALESCE(request_trace, ''), COALESCE(usage_status, ''), COALESCE(usage_unavailable_reason, '')
 		FROM message_index
 		WHERE source_id = ? AND session_id = ?
 		ORDER BY time_created_ms ASC, message_id ASC
@@ -717,7 +719,7 @@ func (s *Store) MessageByID(ctx context.Context, sourceID, id string) (*stats.Me
 			input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
 			COALESCE(model_id, ''), COALESCE(provider_id, ''),
 			COALESCE(service_tier, ''), COALESCE(processing_mode, ''), COALESCE(agent, ''), is_subagent,
-			folded_assistant_calls, folded_tool_calls, folded_token_updates, COALESCE(cost_status, ''), cost_provenance_json,
+			folded_assistant_calls, folded_tool_calls, folded_token_updates, COALESCE(cost_status, ''), (SELECT value FROM cost_provenance WHERE id = provenance_id),
 			COALESCE(request_trace, ''), COALESCE(usage_status, ''), COALESCE(usage_unavailable_reason, '')
 		FROM message_index
 		WHERE source_id = ? AND message_id = ?

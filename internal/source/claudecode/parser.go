@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"opencode-dashboard/internal/source"
 )
 
 type parseDiagnostics struct {
@@ -40,6 +42,7 @@ type parsedToolResult struct {
 }
 
 type parsedRecord struct {
+	semantic     string // preserved before releasing content during consolidation
 	File         transcriptFile
 	Line         int
 	UUID         string
@@ -78,13 +81,23 @@ type parsedRecord struct {
 }
 
 func parseTranscriptFile(ctx context.Context, file transcriptFile) ([]parsedRecord, parseDiagnostics, error) {
+	return readTranscript(ctx, file, false)
+}
+
+func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]parsedRecord, parseDiagnostics, error) {
 	fh, err := os.Open(file.Path)
 	if err != nil {
 		return nil, parseDiagnostics{}, err
 	}
 	defer fh.Close()
 
-	reader := bufio.NewReaderSize(fh, 128*1024)
+	var input io.Reader = fh
+	// An actively written transcript can grow during a cold index. Stop
+	// at discovery's boundary and reconsider the tail in the next window.
+	if metadata && file.Size > 0 {
+		input = io.LimitReader(fh, file.Size)
+	}
+	reader := bufio.NewReaderSize(input, 128*1024)
 	records := make([]parsedRecord, 0)
 	var diag parseDiagnostics
 	lineNo := 0
@@ -101,6 +114,22 @@ func parseTranscriptFile(ctx context.Context, file transcriptFile) ([]parsedReco
 			} else if !ok {
 				diag.UnsupportedEvents++
 			} else {
+				if metadata {
+					// Deduplication depends on the original text and tool payloads.
+					// After hashing only the existence of user text and tool identities matter.
+					record.semantic = recordSemanticFingerprint(recordSessionID(record), record)
+					if hasUserPromptText(record) {
+						record.TextParts = []string{""}
+					}
+					record.ReasoningParts = nil
+					for k := range record.ToolUses {
+						record.ToolUses[k].Input = nil
+					}
+					for k := range record.ToolResults {
+						record.ToolResults[k].Content = nil
+						record.ToolResults[k].SpillFile = ""
+					}
+				}
 				records = append(records, record)
 			}
 		}
@@ -120,10 +149,10 @@ func parseLine(file transcriptFile, lineNo int, line string) (parsedRecord, bool
 	if trimmed == "" {
 		return parsedRecord{}, false, false
 	}
-	decoder := json.NewDecoder(strings.NewReader(trimmed))
-	decoder.UseNumber()
-	var raw map[string]any
-	if err := decoder.Decode(&raw); err != nil {
+	// Large transcript records are faster on the standard reader.
+	const fastLineLimit = 4 << 20
+	raw, err := source.DecodeRecord(trimmed, fastLineLimit)
+	if err != nil {
 		return parsedRecord{}, false, true
 	}
 	record, ok := normalizeRawRecord(file, lineNo, raw)

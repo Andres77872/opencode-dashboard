@@ -1289,7 +1289,7 @@ func registerCachedSource(ctx context.Context, registry *source.Registry, cache 
 	if cache == nil || cache.store == nil || cache.disabled {
 		return registry.Register(src)
 	}
-	need, err := cache.store.NeedsSync(ctx, src)
+	need, err := cache.store.Readiness(ctx, src.Info(ctx))
 	if err != nil {
 		return err
 	}
@@ -1427,7 +1427,7 @@ func (c *cacheRuntime) Status(ctx context.Context) (web.CacheStatusResponse, err
 			resp.Active = true
 		}
 		if info.Available {
-			need, err := c.store.NeedsSync(ctx, src)
+			need, err := c.store.Readiness(ctx, info)
 			if err != nil {
 				item.NeedsSync = true
 				item.Status = "error"

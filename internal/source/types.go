@@ -65,6 +65,10 @@ type ConsolidationSource interface {
 }
 
 type ConsolidationData struct {
+	Diagnostics SourceDiagnostics
+	// ProjectNames records the first observation for readers whose project
+	// labels are shared across sessions and depend on global chronological order.
+	ProjectNames   map[string]ProjectName
 	Sessions       []stats.SessionEntry
 	Messages       []ConsolidationMessage
 	CostStatus     stats.CostStatus

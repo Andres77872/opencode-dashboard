@@ -132,6 +132,7 @@ type Store struct {
 	once   sync.Once
 	logger *slog.Logger
 
+	batchLoad source.LoadGate
 	syncMu    sync.Mutex
 	syncLocks map[string]*sync.Mutex
 
@@ -376,6 +377,19 @@ func (s *Store) NeedsSync(ctx context.Context, src source.Source) (SyncNeed, err
 	if err != nil {
 		fp = fallbackFingerprint(info)
 	}
+	return s.syncNeed(ctx, info, fp, true)
+}
+
+// Readiness checks whether historical rows can be served. Recent writes are
+// served from the live window and do not require walking the source tree.
+func (s *Store) Readiness(ctx context.Context, info source.SourceInfo) (SyncNeed, error) {
+	if s == nil || !info.Available || info.ID == "" {
+		return SyncNeed{}, nil
+	}
+	return s.syncNeed(ctx, info, fallbackFingerprint(info), false)
+}
+
+func (s *Store) syncNeed(ctx context.Context, info source.SourceInfo, fp string, checkContent bool) (SyncNeed, error) {
 	current, ok, err := s.SourceStatus(ctx, string(info.ID))
 	if err != nil {
 		return SyncNeed{}, fmt.Errorf("read cache source state: %w", err)
@@ -393,7 +407,7 @@ func (s *Store) NeedsSync(ctx context.Context, src source.Source) (SyncNeed, err
 		}
 		return SyncNeed{Needed: true, Reason: reason, Status: current}, nil
 	}
-	if current.Fingerprint != fp {
+	if checkContent && current.Fingerprint != fp {
 		return SyncNeed{Needed: true, Reason: "source data changed since the last consolidation", Status: current}, nil
 	}
 	return SyncNeed{Status: current}, nil
@@ -435,15 +449,27 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 		defer func() { s.recordFillState(string(info.ID), retErr) }()
 	}
 
-	fp, fpErr := sourceFingerprintFor(ctx, src, info)
-	fpReliable := fpErr == nil
-	if fpErr != nil {
-		fp = fallbackFingerprint(info)
-	}
 	current, ok, err := s.SourceStatus(ctx, string(info.ID))
 	if err != nil {
 		retErr = fmt.Errorf("read cache source state: %w", err)
 		return report, retErr
+	}
+	// A scheduled or manual check at the covered boundary has no rows to
+	// collect. Keep the last observed content digest. The identity is always
+	// checked, and an advancing cutoff always recollects previously recent rows.
+	_, tagged := fingerprintPricingIdentity(current.Fingerprint)
+	covered := ok && tagged && opts.Mode == SyncModeIncremental && info.Available &&
+		current.Status == "ready" && current.LastSafeCutoff > 0 && current.FreshThrough >= current.LastSafeCutoff &&
+		current.LastSafeCutoff == opts.Cutoff.Truncate(time.Hour).UnixMilli()
+	fp := current.Fingerprint
+	fpReliable := true
+	if !covered || opts.ReadTriggered || pricingIdentityChanged(fp, fallbackFingerprint(info), rebuildIdentity(info)) {
+		var fpErr error
+		fp, fpErr = sourceFingerprintFor(ctx, src, info)
+		if fpErr != nil {
+			fp = fallbackFingerprint(info)
+			fpReliable = false
+		}
 	}
 	if !info.Available {
 		if opts.ReadTriggered {
@@ -486,17 +512,10 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 
 	if opts.Mode == SyncModeIncremental {
 		report.Since = millisToTime(current.LastSafeCutoff)
-		// An unchanged fingerprint only proves no *new* raw data arrived — it says
-		// nothing about rows that arrived before the last sync and fell inside its
-		// recent window (>= that run's cutoff), which were skipped as un-finalized
-		// and never written. Advancing the watermark past them would move them
-		// behind the cache's finality boundary while they are absent from the
-		// cache, permanently hiding them from every view. So only short-circuit
-		// while the cutoff has not moved past what was actually consolidated;
-		// otherwise fall through and collect [LastSafeCutoff, cutoff).
-		cutoffAdvanced := cutoff.After(millisToTime(current.LastSafeCutoff))
-		if ok && current.Status == "ready" && fpReliable && current.Fingerprint == fp && current.FreshThrough > 0 && !cutoffAdvanced {
-			s.logger.Debug("cache sync: raw data unchanged, advancing watermarks", "source", info.ID, "cutoff", logTime(cutoff))
+		// Read-triggered recovery must still surface collection errors
+		// when the content changed since an earlier failed attempt.
+		if covered && fpReliable && current.Fingerprint == fp {
+			s.logger.Debug("cache sync: already consolidated", "source", info.ID, "cutoff", logTime(cutoff))
 			retErr = s.advanceWatermarks(ctx, info, fp, cutoff, cutoff)
 			return report, retErr
 		}
@@ -512,7 +531,21 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 		"since", logTime(report.Since), "cutoff", logTime(cutoff))
 
 	prog := s.progressFunc(opts.Progress)
-	payload, summary, err := collectSource(ctx, src, info, syncWindow{Since: report.Since, Cutoff: cutoff}, prog)
+	window := syncWindow{Since: report.Since, Cutoff: cutoff}
+	var payload sourcePayload
+	var summary collectSummary
+	var batches *preparedBatches
+	if batch, supported := src.(source.BatchSource); supported && report.Since.IsZero() {
+		batches, err = s.prepareBatches(ctx, batch, info, window, prog)
+		if err == nil {
+			latest := src.Info(ctx)
+			if !latest.Available || latest.Path != info.Path || rebuildIdentity(latest) != rebuildIdentity(info) {
+				err = fmt.Errorf("source availability, path or pricing changed during consolidation")
+			}
+		}
+	} else {
+		payload, summary, err = collectSource(ctx, src, info, window, prog)
+	}
 	if err != nil {
 		s.logger.Warn("cache sync failed while collecting", "source", info.ID, "mode", opts.Mode, "read_triggered", opts.ReadTriggered, "error", err)
 		if !opts.ReadTriggered {
@@ -531,12 +564,19 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 	payload.Fingerprint = fp
 	report.Messages = len(payload.Messages)
 	report.Tools = len(payload.Tools)
+	if batches != nil {
+		report.Messages = batches.messages
+		report.Tools = batches.tools
+		payload.Info = info
+	}
 	report.SkippedRecent = summary.SkippedRecent
 	report.SkippedOld = summary.SkippedOld
 	report.Changed = report.Messages > 0 || report.Tools > 0 || !ok || current.Fingerprint != fp || current.Status != "ready"
 
 	prog(SyncProgress{SourceID: string(info.ID), Phase: "write", Done: int64(report.Messages), Total: int64(report.Messages)})
-	if opts.Mode == SyncModeRebuild {
+	if batches != nil {
+		retErr = s.publishSource(ctx, payload, cutoff, batches)
+	} else if opts.Mode == SyncModeRebuild {
 		retErr = s.replaceSource(ctx, payload, cutoff)
 	} else {
 		retErr = s.fillSource(ctx, payload, report.Since, cutoff)
@@ -544,6 +584,9 @@ func (s *Store) SyncSourceWithOptions(ctx context.Context, src source.Source, op
 	if retErr != nil {
 		s.logger.Warn("cache sync failed while writing", "source", info.ID, "mode", opts.Mode, "error", retErr)
 		return report, retErr
+	}
+	if batches != nil && batches.published != nil {
+		batches.published(batches.diag)
 	}
 	doneLog := s.logger.Info
 	if opts.ReadTriggered && !report.Changed {
@@ -765,7 +808,8 @@ func (s *Store) PruneUnknownSources(ctx context.Context, keep []string) ([]strin
 	// Sweep each data table independently so orphan rows without a state row
 	// are caught too.
 	tables := []string{
-		"hourly_model_cost",
+		"source_units",
+		"hourly_activity", "hourly_tools", "hourly_model_cost",
 		"hourly_model_sessions",
 		"overview_hourly_cost",
 		"overview_hourly_sessions",
@@ -780,6 +824,11 @@ func (s *Store) PruneUnknownSources(ctx context.Context, keep []string) ([]strin
 	for _, table := range tables {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+keepWhere, keepArgs...); err != nil {
 			return nil, fmt.Errorf("prune %s: %w", table, err)
+		}
+	}
+	if len(pruned) > 0 {
+		if err := pruneProvenance(ctx, tx); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -810,6 +859,10 @@ func (s *Store) replaceFailed(ctx context.Context, info source.SourceInfo, fp st
 }
 
 func (s *Store) replaceSource(ctx context.Context, payload sourcePayload, cutoff time.Time) error {
+	return s.publishSource(ctx, payload, cutoff, nil)
+}
+
+func (s *Store) publishSource(ctx context.Context, payload sourcePayload, cutoff time.Time, batches *preparedBatches) error {
 	sourceID := string(payload.Info.ID)
 	if err := s.beginWrite(ctx); err != nil {
 		return err
@@ -827,17 +880,17 @@ func (s *Store) replaceSource(ctx context.Context, payload sourcePayload, cutoff
 	if err := insertSourceState(ctx, tx, payload.Info, payload.Fingerprint, "ready", "", cutoff, cutoff); err != nil {
 		return err
 	}
-	if err := insertProjects(ctx, tx, sourceID, payload.Projects); err != nil {
-		return err
-	}
-	if err := insertSessions(ctx, tx, sourceID, payload.Sessions); err != nil {
-		return err
-	}
-	if err := insertMessages(ctx, tx, sourceID, payload.Messages); err != nil {
-		return err
-	}
-	if err := insertTools(ctx, tx, sourceID, payload.Tools); err != nil {
-		return err
+	if batches != nil {
+		if err := batches.publish(ctx, tx, sourceID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM source_units WHERE source_id=?", sourceID); err != nil {
+			return err
+		}
+		if err := insertPayload(ctx, tx, sourceID, payload); err != nil {
+			return err
+		}
 	}
 	if err := refreshSessionRollups(ctx, tx, sourceID); err != nil {
 		return err
@@ -846,6 +899,9 @@ func (s *Store) replaceSource(ctx context.Context, payload sourcePayload, cutoff
 		return err
 	}
 	if err := rebuildOverviewHourly(ctx, tx, sourceID); err != nil {
+		return err
+	}
+	if err := pruneProvenance(ctx, tx); err != nil {
 		return err
 	}
 	return s.commitState(tx, sourceID)
@@ -916,7 +972,7 @@ func (s *Store) fillSource(ctx context.Context, payload sourcePayload, since, cu
 
 func deleteSourceRows(ctx context.Context, tx *sql.Tx, sourceID string) error {
 	tables := []string{
-		"hourly_model_cost",
+		"hourly_activity", "hourly_tools", "hourly_model_cost",
 		"hourly_model_sessions",
 		"overview_hourly_cost",
 		"overview_hourly_sessions",
@@ -962,6 +1018,22 @@ func insertSourceState(ctx context.Context, tx *sql.Tx, info source.SourceInfo, 
 		string(diagJSON), string(costJSON), string(privacyJSON), string(infoJSON), fp, status, nullEmpty(reason), time.Now().UTC().UnixMilli(), timeToMillis(safeCutoff), timeToMillis(freshThrough), dataVersion)
 	if err != nil {
 		return fmt.Errorf("insert source state: %w", err)
+	}
+	return nil
+}
+
+func insertPayload(ctx context.Context, tx *sql.Tx, sourceID string, payload sourcePayload) error {
+	if err := insertProjects(ctx, tx, sourceID, payload.Projects); err != nil {
+		return err
+	}
+	if err := insertSessions(ctx, tx, sourceID, payload.Sessions); err != nil {
+		return err
+	}
+	if err := insertMessages(ctx, tx, sourceID, payload.Messages); err != nil {
+		return err
+	}
+	if err := insertTools(ctx, tx, sourceID, payload.Tools); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1062,7 +1134,7 @@ func insertMessages(ctx context.Context, tx *sql.Tx, sourceID string, rows []mes
 			usage_unavailable_reason,
 			agent, is_subagent,
 			folded_assistant_calls, folded_tool_calls, folded_token_updates,
-			cost_status, cost_provenance_json, project_id
+			cost_status, provenance_id, project_id
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_id, message_id) DO UPDATE SET
 			session_id = excluded.session_id,
@@ -1092,13 +1164,14 @@ func insertMessages(ctx context.Context, tx *sql.Tx, sourceID string, rows []mes
 			folded_tool_calls = excluded.folded_tool_calls,
 			folded_token_updates = excluded.folded_token_updates,
 			cost_status = excluded.cost_status,
-			cost_provenance_json = excluded.cost_provenance_json,
+			provenance_id = excluded.provenance_id,
 			project_id = excluded.project_id
 	`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
+	provenance := make(provenanceIDs)
 	for _, row := range rows {
 		entry := row.Entry
 		if entry.ID == "" {
@@ -1113,7 +1186,7 @@ func insertMessages(ctx context.Context, tx *sql.Tx, sourceID string, rows []mes
 			modelTokens = *row.ModelTokens
 		}
 		usageStatus := usageStatusForRow(entry)
-		prov, err := marshalProvenance(entry.CostProvenance)
+		prov, err := provenance.id(ctx, tx, entry.CostProvenance)
 		if err != nil {
 			return err
 		}
@@ -1439,7 +1512,7 @@ func deleteOverviewHourly(ctx context.Context, tx *sql.Tx, sourceID string, buck
 		where += ` AND bucket_start_ms >= ?`
 		args = append(args, bucketMs)
 	}
-	for _, table := range []string{"hourly_model_cost", "hourly_model_sessions", "overview_hourly_cost", "overview_hourly_sessions", "overview_hourly"} {
+	for _, table := range []string{"hourly_activity", "hourly_tools", "hourly_model_cost", "hourly_model_sessions", "overview_hourly_cost", "overview_hourly_sessions", "overview_hourly"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+where, args...); err != nil {
 			return fmt.Errorf("clear %s: %w", table, err)
 		}
@@ -1542,7 +1615,7 @@ func insertOverviewHourly(ctx context.Context, tx *sql.Tx, sourceID string, buck
 	`, args...); err != nil {
 		return fmt.Errorf("refresh hourly model cost status: %w", err)
 	}
-	return nil
+	return insertActivityHourly(ctx, tx, where, args)
 }
 
 type syncWindow struct {
@@ -1633,6 +1706,10 @@ func collectConsolidationSource(ctx context.Context, bulk source.ConsolidationSo
 		return payload, collectSummary{}, fmt.Errorf("cache collect consolidation data: %w", err)
 	}
 
+	return payloadFromData(ctx, data, payload, sourceID, window, progress)
+}
+
+func payloadFromData(ctx context.Context, data source.ConsolidationData, payload sourcePayload, sourceID string, window syncWindow, progress func(SyncProgress)) (sourcePayload, collectSummary, error) {
 	sessions := make(map[string]cachedSession, len(data.Sessions))
 	for _, entry := range data.Sessions {
 		if err := ctx.Err(); err != nil {

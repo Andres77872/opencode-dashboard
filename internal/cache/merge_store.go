@@ -192,7 +192,7 @@ func (s *Store) messagesSlice(ctx context.Context, sourceID string, pq stats.Per
 			input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens,
 			COALESCE(model_id, ''), COALESCE(provider_id, ''),
 			COALESCE(service_tier, ''), COALESCE(processing_mode, ''), COALESCE(agent, ''), is_subagent,
-			folded_assistant_calls, folded_tool_calls, folded_token_updates, COALESCE(cost_status, ''), cost_provenance_json,
+			folded_assistant_calls, folded_tool_calls, folded_token_updates, COALESCE(cost_status, ''), (SELECT value FROM cost_provenance WHERE id = provenance_id),
 			COALESCE(request_trace, ''), COALESCE(usage_status, ''), COALESCE(usage_unavailable_reason, '')
 		FROM message_index
 		WHERE source_id = ? AND time_created_ms >= ? AND time_created_ms < ?`+msgWhere+`

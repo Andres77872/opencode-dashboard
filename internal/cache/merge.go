@@ -14,13 +14,14 @@ const hourKeyFormat = "2006-01-02T15:04:05Z"
 // splitWindows describes how one request window divides at the finality
 // cutoff: [start, cutEnd) is served from the cache, [gapStart, end) live.
 type splitWindows struct {
-	cachePQ  stats.PeriodQuery
-	livePQ   stats.PeriodQuery
-	hasCache bool
-	hasLive  bool
-	start    time.Time // zero when the window has no explicit lower bound ("all")
-	cutoff   time.Time
-	end      time.Time
+	rollingEnd bool
+	cachePQ    stats.PeriodQuery
+	livePQ     stats.PeriodQuery
+	hasCache   bool
+	hasLive    bool
+	start      time.Time // zero when the window has no explicit lower bound ("all")
+	cutoff     time.Time
+	end        time.Time
 }
 
 // cacheWindowMs is the [start, end) millisecond window the cache half covers,
@@ -95,6 +96,7 @@ func splitPeriod(pq stats.PeriodQuery, cutoff, now time.Time) (splitWindows, err
 		}
 	}
 	sp.start, sp.end = start, end
+	sp.rollingEnd = pq.ToTime.IsZero() && pq.To == "" && end.Equal(now)
 
 	if cutoff.IsZero() {
 		sp.hasLive = true

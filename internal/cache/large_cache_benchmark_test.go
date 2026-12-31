@@ -21,74 +21,89 @@ func TestLargeCacheRollupParity(t *testing.T) {
 		t.Fatalf("Open(%s): %v", path, err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	var sourceID string
-	if err := store.db.QueryRowContext(ctx, `
-		SELECT source_id FROM source_state
-		WHERE status = 'ready'
-		ORDER BY source_id = 'opencode' DESC, source_id
-		LIMIT 1
-	`).Scan(&sourceID); err != nil {
-		t.Fatalf("select parity source: %v", err)
+	rows, err := store.db.QueryContext(ctx, "SELECT source_id FROM source_state WHERE status = 'ready' ORDER BY source_id")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, period := range []string{"30d", "all"} {
-		t.Run(period, func(t *testing.T) {
-			pq := stats.PeriodQuery{Period: period}
-			legacyOverview, err := legacyCachedOverview(ctx, store, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rollupOverview, err := store.Overview(ctx, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertOverviewParity(t, legacyOverview, rollupOverview)
+	var sources []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) == 0 {
+		t.Fatal("no ready sources to compare")
+	}
+	for _, sourceID := range sources {
+		for _, period := range []string{"30d", "all"} {
+			t.Run(sourceID+"/"+period, func(t *testing.T) {
+				pq := stats.PeriodQuery{Period: period}
+				legacyOverview, err := legacyCachedOverview(ctx, store, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rollupOverview, err := store.Overview(ctx, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertOverviewParity(t, legacyOverview, rollupOverview)
 
-			legacyModels, err := legacyCachedModels(ctx, store, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rollupModels, err := store.Models(ctx, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertModelParity(t, legacyModels, rollupModels)
+				legacyModels, err := legacyCachedModels(ctx, store, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rollupModels, err := store.Models(ctx, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertModelParity(t, legacyModels, rollupModels)
 
-			w, err := store.periodWindow(ctx, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			startMs, endMs := w.ms()
-			legacyTrend, err := legacyCachedModelTrend(ctx, store, sourceID, period, startMs, endMs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rollupTrend, err := store.DailyDimension(ctx, sourceID, "model", pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertModelTrendParity(t, legacyTrend, rollupTrend)
+				w, err := store.periodWindow(ctx, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				startMs, endMs := w.ms()
+				legacyTrend, err := legacyCachedModelTrend(ctx, store, sourceID, period, startMs, endMs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rollupTrend, err := store.DailyDimension(ctx, sourceID, "model", pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertModelTrendParity(t, legacyTrend, rollupTrend)
 
-			legacyDaily, err := legacyCachedDaily(ctx, store, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rollupDaily, err := store.Daily(ctx, sourceID, pq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertDailyParity(t, legacyDaily, rollupDaily)
+				legacyDaily, err := legacyCachedDaily(ctx, store, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rollupDaily, err := store.Daily(ctx, sourceID, pq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertDailyParity(t, legacyDaily, rollupDaily)
 
-			sq := stats.SessionQuery{Period: period, PageSize: 100}
-			legacySessions, err := legacyCachedSessions(ctx, store, sourceID, sq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			newSessions, err := store.Sessions(ctx, sourceID, sq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertSessionParity(t, legacySessions, newSessions)
-		})
+				sq := stats.SessionQuery{Period: period, PageSize: 100}
+				legacySessions, err := legacyCachedSessions(ctx, store, sourceID, sq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				newSessions, err := store.Sessions(ctx, sourceID, sq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertSessionParity(t, legacySessions, newSessions)
+				assertActivityParity(t, store, sourceID, startMs, endMs)
+			})
+		}
 	}
 }
 
@@ -432,10 +447,20 @@ func legacyCachedModelTrend(ctx context.Context, store *Store, sourceID, period 
 	if err != nil {
 		return stats.DailyDimensionStats{}, err
 	}
-	if err := store.attachDimensionCostSummaries(ctx, sourceID, "COALESCE(model_id, '')", stats.GranularityDay, startMs, endMs, days); err != nil {
+	// The reference must read raw model status counts independently of
+	// the project's new activity partition, which has no model dimension.
+	for i := range days {
+		day := &days[i]
+		start := dayStartMs(day.Date)
+		day.CostStatus, day.CostProvenance, err = legacyCostSummaryWhere(ctx, store, sourceID, max(startMs, start), min(endMs, start+86400000), "AND model_id = ?", []any{day.Dimension})
+		if err != nil {
+			return stats.DailyDimensionStats{}, err
+		}
+	}
+	status, provenance, err := legacyCostSummary(ctx, store, sourceID, startMs, endMs)
+	if err != nil {
 		return stats.DailyDimensionStats{}, err
 	}
-	status, provenance := store.costSummary(ctx, sourceID, startMs, endMs)
 	return stats.DailyDimensionStats{
 		SourceID: sourceID, Days: days, Dimension: "model", Period: period,
 		CostStatus: status, CostProvenance: provenance,

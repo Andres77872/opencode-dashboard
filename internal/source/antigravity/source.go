@@ -28,6 +28,7 @@ type Source struct {
 	refs         map[string]stepRef
 	loadedAt     time.Time
 	pricingID    string
+	manifest     string
 	basePricing  pricingSnapshot
 	diagnostics  source.SourceDiagnostics
 	diagnosticAt time.Time
@@ -82,8 +83,14 @@ func (s *Source) snapshotFor(ctx context.Context, _ stats.PeriodQuery) (*snapsho
 	if s.snapshot != nil && time.Since(s.loadedAt) < s.opts.SnapshotTTL && s.pricingID == pricing.ID {
 		return s.snapshot, nil
 	}
+	unit, statErr := s.conversationUnit()
+	if statErr == nil && s.snapshot != nil && s.manifest == unit.Signature && s.pricingID == pricing.ID {
+		s.loadedAt = time.Now()
+		return s.snapshot, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	s.manifest = ""
 	snap, refs, err := s.loadSnapshot(ctx, pricing)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -97,12 +104,18 @@ func (s *Source) snapshotFor(ctx context.Context, _ stats.PeriodQuery) (*snapsho
 		s.diagnostics.Reason = "Antigravity history could not be read"
 		return nil, err
 	}
+	// A changing WAL or a failed database must be retried on the next
+	// expiration. Reuse only a stable set of independently copied inputs.
+	if after, err := s.conversationUnit(); err == nil && statErr == nil && unit == after && snap.diagnostics.Status == "ok" {
+		s.manifest = unit.Signature
+	}
 	s.snapshot, s.refs, s.loadedAt, s.pricingID = snap, refs, time.Now(), pricing.ID
 	return snap, nil
 }
 func (s *Source) Invalidate() {
 	s.mu.Lock()
 	s.snapshot = nil
+	s.manifest = ""
 	s.loadedAt = time.Time{}
 	s.diagnostics = source.SourceDiagnostics{}
 	s.mu.Unlock()
@@ -250,4 +263,19 @@ func (s *Source) Messages(ctx context.Context, pq stats.PeriodQuery, page, limit
 		return stats.MessageList{}, err
 	}
 	return snap.messages(pq, page, limit, sort)
+}
+
+// Include the summary database and WALs. A parent change affects imported
+// step identities, so reuse requires an unchanged conversation graph.
+func (s *Source) conversationUnit() (source.BatchUnit, error) {
+	files, err := filepath.Glob(filepath.Join(s.opts.Home, "conversations", "*.db"))
+	if err != nil {
+		return source.BatchUnit{}, err
+	}
+	files = append(files, filepath.Join(s.opts.Home, "conversation_summaries.db"))
+	paths := make([]string, 0, 2*len(files))
+	for _, file := range files {
+		paths = append(paths, file, file+"-wal")
+	}
+	return source.PathUnit(paths)
 }

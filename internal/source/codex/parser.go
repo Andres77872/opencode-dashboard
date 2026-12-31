@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"opencode-dashboard/internal/source"
 )
 
 type parseDiagnostics struct {
@@ -33,6 +35,7 @@ type tokenSnapshot struct {
 }
 
 type codexRecord struct {
+	semantic  string // fingerprint of the complete record, before dropping display text
 	File      transcriptFile
 	Line      int
 	Timestamp time.Time
@@ -99,13 +102,23 @@ type responseItemRecord struct {
 }
 
 func parseTranscriptFile(ctx context.Context, file transcriptFile) ([]codexRecord, parseDiagnostics, error) {
+	return readTranscript(ctx, file, false)
+}
+
+func readTranscript(ctx context.Context, file transcriptFile, metadata bool) ([]codexRecord, parseDiagnostics, error) {
 	fh, err := openRollout(file.Path)
 	if err != nil {
 		return nil, parseDiagnostics{}, err
 	}
 	defer fh.Close()
 
-	reader := bufio.NewReaderSize(fh, 128*1024)
+	var input io.Reader = fh
+	// An actively written transcript can grow during a cold index. Stop
+	// at discovery's boundary and reconsider the tail in the next window.
+	if metadata && file.Size > 0 && !isCompressedRollout(file.Path) {
+		input = io.LimitReader(fh, file.Size)
+	}
+	reader := bufio.NewReaderSize(input, 128*1024)
 	records := make([]codexRecord, 0)
 	var diag parseDiagnostics
 	lineNo := 0
@@ -125,6 +138,12 @@ func parseTranscriptFile(ctx context.Context, file transcriptFile) ([]codexRecor
 			case !ok:
 				diag.UnsupportedEvents++
 			default:
+				if metadata && record.Response != nil {
+					// Display strings do not affect request boundaries or status, but
+					// are part of record identity. User events retain their replay key.
+					record.semantic = stableRecordDedupeKey(record, "metadata")
+					record.Response.Text = ""
+				}
 				records = append(records, record)
 			}
 		}
@@ -144,10 +163,10 @@ func parseLine(file transcriptFile, lineNo int, line string) (codexRecord, bool,
 	if trimmed == "" {
 		return codexRecord{}, false, false
 	}
-	decoder := json.NewDecoder(strings.NewReader(trimmed))
-	decoder.UseNumber()
-	var raw map[string]any
-	if err := decoder.Decode(&raw); err != nil {
+	// Large rollout items are faster on the standard reader.
+	const fastLineLimit = 128 << 10
+	raw, err := source.DecodeRecord(trimmed, fastLineLimit)
+	if err != nil {
 		return codexRecord{}, false, true
 	}
 	record, ok := normalizeRawRecord(file, lineNo, raw)

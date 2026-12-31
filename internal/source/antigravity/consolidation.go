@@ -90,3 +90,16 @@ func (s *snapshot) consolidationData(ctx context.Context, pq stats.PeriodQuery) 
 		CostProvenance: provenance,
 	}, nil
 }
+
+func (s *Source) ConsolidationPlan(ctx context.Context, pq stats.PeriodQuery) (source.BatchPlan, error) {
+	unit, err := s.conversationUnit()
+	if err != nil {
+		return source.BatchPlan{}, err
+	}
+	plan := source.BatchPlan{Units: []source.BatchUnit{unit}}
+	plan.Load = func(ctx context.Context, _ []int) (source.ConsolidationData, []string, error) {
+		data, err := s.ConsolidationData(ctx, pq)
+		return data, nil, err
+	}
+	return plan, nil
+}

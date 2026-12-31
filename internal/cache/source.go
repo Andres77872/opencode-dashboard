@@ -66,6 +66,9 @@ type CachedSource struct {
 	gapMu         sync.Mutex
 	gapRaw        gapData
 	gapFrom       time.Time
+	gapTo         time.Time
+	gapRolling    bool
+	gapCancel     context.CancelFunc
 	gapAt         time.Time     // completion time of the memoized fetch; zero = empty
 	gapInflight   chan struct{} // non-nil while a fetch is running (single-flight)
 	gapGeneration uint64        // incremented on invalidation so in-flight stale fetches are not memoized
@@ -205,11 +208,15 @@ func retryLiveOnce[T any](ctx context.Context, fn func() (T, error)) (T, error) 
 // pagination is memoized per source for gapMemoTTL and fetched single-flight,
 // so one request burst (overview + trend + projects, or parallel refresh
 // fan-out) pages the live source once instead of once per aggregate.
-func (s *CachedSource) gapMessages(ctx context.Context, livePQ stats.PeriodQuery) (gapData, error) {
+func (s *CachedSource) gapMessages(ctx context.Context, sp splitWindows) (gapData, error) {
+	livePQ := sp.livePQ
 	f := filterFromPQ(livePQ)
 	for {
 		s.gapMu.Lock()
-		if !s.gapAt.IsZero() && time.Since(s.gapAt) <= gapMemoTTL && !s.gapFrom.After(livePQ.FromTime) {
+		// Two open-ended reads share the same short-lived view of "now".
+		// A fixed upper bound must never serve a later or open-ended request.
+		covered := s.gapTo.IsZero() || (!livePQ.ToTime.IsZero() && !s.gapTo.Before(livePQ.ToTime)) || (s.gapRolling && sp.rollingEnd)
+		if covered && !s.gapAt.IsZero() && time.Since(s.gapAt) <= gapMemoTTL && !s.gapFrom.After(livePQ.FromTime) {
 			g := filterGap(s.gapRaw, f, livePQ.FromTime, livePQ.ToTime)
 			s.gapMu.Unlock()
 			return g, nil
@@ -227,15 +234,20 @@ func (s *CachedSource) gapMessages(ctx context.Context, livePQ stats.PeriodQuery
 		inflight := make(chan struct{})
 		s.gapInflight = inflight
 		generation := s.gapGeneration
+		loadCtx, cancel := context.WithCancel(ctx)
+		s.gapCancel = cancel
 		s.gapMu.Unlock()
 
-		raw, err := retryLiveOnce(ctx, func() (gapData, error) {
-			return fetchGapRaw(ctx, s.live, livePQ)
+		raw, err := retryLiveOnce(loadCtx, func() (gapData, error) {
+			return fetchGapRaw(loadCtx, s.live, livePQ)
 		})
+		cancel()
 
 		s.gapMu.Lock()
 		s.gapInflight = nil
+		s.gapCancel = nil
 		if err == nil && generation == s.gapGeneration {
+			s.gapTo, s.gapRolling = livePQ.ToTime, sp.rollingEnd
 			s.gapRaw, s.gapFrom, s.gapAt = raw, livePQ.FromTime, time.Now()
 		}
 		close(inflight)
@@ -264,7 +276,7 @@ func (s *CachedSource) Overview(ctx context.Context, pq stats.PeriodQuery) (stat
 	if err != nil || !sp.hasLive {
 		return c, err
 	}
-	gap, err := s.gapMessages(ctx, sp.livePQ)
+	gap, err := s.gapMessages(ctx, sp)
 	if err != nil {
 		gap = s.degradeGap(err)
 	}
@@ -289,7 +301,7 @@ func (s *CachedSource) Daily(ctx context.Context, pq stats.PeriodQuery, granular
 	if err != nil || !sp.hasLive {
 		return c, err
 	}
-	gap, err := s.gapMessages(ctx, sp.livePQ)
+	gap, err := s.gapMessages(ctx, sp)
 	if err != nil {
 		gap = s.degradeGap(err)
 	}
@@ -323,7 +335,7 @@ func (s *CachedSource) DailyDimension(ctx context.Context, dimension string, pq 
 		}
 		return mergeDailyDimension(s.sourceID(), dimension, label, gran, c, gapDim.Days, gapDim.CostStatus, gapDim.CostProvenance), nil
 	}
-	gap, err := s.gapMessages(ctx, sp.livePQ)
+	gap, err := s.gapMessages(ctx, sp)
 	if err != nil {
 		gap = s.degradeGap(err)
 	}
@@ -371,7 +383,7 @@ func (s *CachedSource) Models(ctx context.Context, pq stats.PeriodQuery) (stats.
 	// ModelStats does not expose the contributing session ids. Fetch the small
 	// recent message window as well so sessions spanning the cache cutoff can
 	// still be de-duplicated without using message-level tokens for usage.
-	gap, err := s.gapMessages(ctx, sp.livePQ)
+	gap, err := s.gapMessages(ctx, sp)
 	if err != nil {
 		s.degradeGap(err)
 		return c, nil
@@ -415,7 +427,7 @@ func (s *CachedSource) Projects(ctx context.Context, pq stats.PeriodQuery) (stat
 	if err != nil || !sp.hasLive {
 		return c, err
 	}
-	gap, err := s.gapMessages(ctx, sp.livePQ)
+	gap, err := s.gapMessages(ctx, sp)
 	var gapSessions []stats.SessionEntry
 	if err == nil && len(gap.msgs) > 0 {
 		gapSessions, err = fetchGapSessions(ctx, s.live, stats.SessionQuery{FromTime: sp.livePQ.FromTime, ToTime: sp.livePQ.ToTime})
@@ -448,7 +460,7 @@ func (s *CachedSource) ProjectByID(ctx context.Context, id string, pq stats.Peri
 	gapSessions, err := fetchGapSessions(ctx, s.live, stats.SessionQuery{ProjectID: id, FromTime: sp.livePQ.FromTime, ToTime: sp.livePQ.ToTime})
 	var gap gapData
 	if err == nil {
-		gap, err = s.gapMessages(ctx, sp.livePQ)
+		gap, err = s.gapMessages(ctx, sp)
 	}
 	if err != nil {
 		s.degradeGap(err)
@@ -493,7 +505,7 @@ func (s *CachedSource) Sessions(ctx context.Context, query stats.SessionQuery) (
 	gapSessions, err := fetchGapSessions(ctx, s.live, gapQuery)
 	var gap gapData
 	if err == nil {
-		gap, err = s.gapMessages(ctx, sp.livePQ)
+		gap, err = s.gapMessages(ctx, sp)
 	}
 	if err != nil {
 		s.degradeGap(err)
@@ -544,7 +556,7 @@ func (s *CachedSource) Messages(ctx context.Context, pq stats.PeriodQuery, page,
 	if !sp.hasLive {
 		return s.store.Messages(ctx, s.sourceID(), sp.cachePQ, page, limit, sort)
 	}
-	gap, err := s.gapMessages(ctx, sp.livePQ)
+	gap, err := s.gapMessages(ctx, sp)
 	if err != nil {
 		s.degradeGap(err)
 		return s.store.Messages(ctx, s.sourceID(), sp.cachePQ, page, limit, sort)
@@ -642,6 +654,9 @@ func (s *CachedSource) Invalidate() {
 		}
 	}
 	s.gapMu.Lock()
+	if s.gapCancel != nil {
+		s.gapCancel()
+	}
 	s.gapGeneration++
 	s.gapRaw = gapData{}
 	s.gapFrom = time.Time{}
@@ -653,6 +668,7 @@ func (s *CachedSource) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.Invalidate()
 	// Cancel and reap any in-flight background fill before closing the store,
 	// so the fill goroutine never races a closing database.
 	s.freshMu.Lock()
@@ -679,6 +695,9 @@ func (s *CachedSource) SetEnabledCheck(check func() bool) {
 	s.freshMu.Unlock()
 }
 func (s *CachedSource) SetParticipation(enabled bool) {
+	if !enabled {
+		s.Invalidate()
+	}
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
 	if s.fillCancel != nil {

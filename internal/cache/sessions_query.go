@@ -8,7 +8,7 @@ import (
 
 // sessionListSpec builds the cached session-list queries shared by
 // Store.Sessions and Store.sessionWindowRows so the two paths cannot drift.
-// The list aggregates message_index per session first and joins the
+// The list aggregates activity per session first and joins the
 // single-row sessions metadata afterwards, keeping the join off the
 // per-message rows.
 type sessionListSpec struct {
@@ -36,12 +36,12 @@ func newSessionListSpec(sourceID string, startMs, endMs int64, query stats.Sessi
 // real title text is only searchable in the live gap.
 func (spec sessionListSpec) core(extra string, extraArgs []any) (string, []any) {
 	filterLike := "%" + spec.filter + "%"
-	args := []any{spec.sourceID, spec.startMs, spec.endMs, spec.sourceID, spec.filter, filterLike, filterLike}
+	relation, args := messageActivity.relation(spec.sourceID, spec.startMs, spec.endMs)
+	args = append(args, spec.sourceID, spec.filter, filterLike, filterLike)
 	clause := `
 		FROM (
-			SELECT session_id, COUNT(*) AS msg_count, COALESCE(SUM(cost), 0) AS win_cost
-			FROM message_index
-			WHERE source_id = ? AND time_created_ms >= ? AND time_created_ms < ?
+			SELECT session_id, SUM(n) AS msg_count, COALESCE(SUM(cost), 0) AS win_cost
+			FROM ` + relation + `
 			GROUP BY session_id
 		) agg
 		JOIN sessions ss ON ss.source_id = ? AND ss.session_id = agg.session_id

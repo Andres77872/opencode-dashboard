@@ -14,6 +14,7 @@ import (
 )
 
 type snapshot struct {
+	unshareable bool
 	home        string
 	diagnostics source.SourceDiagnostics
 	projectMap  map[string]*projectRecord
@@ -46,6 +47,8 @@ type messageRecord struct {
 	ToolParts      []stats.ToolPart
 	projectID      string
 	line           int
+	sortTime       time.Time
+	sortPath       string
 }
 
 type pendingToolRef struct {
@@ -72,6 +75,22 @@ type assistantContribution struct {
 	cumulative bool
 }
 
+func recordLess(at time.Time, ap string, al int, bt time.Time, bp string, bl int) bool {
+	if at.Equal(bt) {
+		if ap == bp {
+			return al < bl
+		}
+		return ap < bp
+	}
+	if at.IsZero() {
+		return false
+	}
+	if bt.IsZero() {
+		return true
+	}
+	return at.Before(bt)
+}
+
 func normalizeRecords(home string, records []parsedRecord, pricing pricingSnapshot, diag source.SourceDiagnostics) *snapshot {
 	snap := &snapshot{
 		home:       home,
@@ -81,19 +100,8 @@ func normalizeRecords(home string, records []parsedRecord, pricing pricingSnapsh
 		ordered:    make([]*messageRecord, 0, len(records)),
 	}
 	sort.SliceStable(records, func(i, j int) bool {
-		if records[i].Timestamp.Equal(records[j].Timestamp) {
-			if records[i].File.Path == records[j].File.Path {
-				return records[i].Line < records[j].Line
-			}
-			return records[i].File.Path < records[j].File.Path
-		}
-		if records[i].Timestamp.IsZero() {
-			return false
-		}
-		if records[j].Timestamp.IsZero() {
-			return true
-		}
-		return records[i].Timestamp.Before(records[j].Timestamp)
+		a, b := records[i], records[j]
+		return recordLess(a.Timestamp, a.File.Path, a.Line, b.Timestamp, b.File.Path, b.Line)
 	})
 
 	pendingTools := make(map[string]pendingToolRef)
@@ -203,7 +211,7 @@ func (s *snapshot) newMessage(sessionID string, record parsedRecord, timestamp t
 			IsSubagent:  record.IsSidechain,
 		},
 		projectID: project.ID,
-		line:      record.Line,
+		line:      record.Line, sortTime: record.Timestamp, sortPath: record.File.Path,
 	}
 	s.messageMap[msg.Entry.ID] = msg
 	s.ordered = append(s.ordered, msg)
@@ -415,7 +423,10 @@ func isInternalMetadataRecord(record parsedRecord) bool {
 }
 
 func stableRecordDedupeKey(sessionID string, record parsedRecord) string {
-	semantic := recordSemanticFingerprint(sessionID, record)
+	semantic := record.semantic
+	if semantic == "" {
+		semantic = recordSemanticFingerprint(sessionID, record)
+	}
 	role := record.Role
 	if role == "" {
 		role = "unknown"
